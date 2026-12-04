@@ -161,9 +161,9 @@ orch handback T12 blocked --on coordinator --why "…" --needs "…" --option "�
 
 | session | Claude Code | Codex |
 |---|---|---|
-| worker | `auto`. deny: `git push`, `git merge`, `gh pr create`, `gh pr merge`, `tsk status`, `tsk dispatch`, `tsk clean`, `tsk trash`, `orch dispatch`, `orch notify` | `:workspace` sandbox, `-a on-request`, `approvals_reviewer="auto_review"` |
+| worker | `auto`. deny: `git push`, `git merge`, `gh pr create`, `gh pr merge`, `tsk status`, `tsk dispatch`, `tsk clean`, `tsk trash`, `orch dispatch`, `orch notify`, `orch send`, `herdr agent prompt` | `:workspace` sandbox, `-a on-request`, `approvals_reviewer="auto_review"` |
 | reviewer | `dontAsk` (읽기 전용 유지) | `:read-only`, `-a never` |
-| master, chief | `auto`. ask: `git push`, `git merge`, `gh pr merge`, `tsk status * done*` | `approvals_reviewer="auto_review"` |
+| master, chief | `auto`. ask: `git push`, `git merge`, `gh pr merge`, `tsk status * done*` | 승인 설정을 바꾸지 않는다(`auto_review` 없음). 폴더 신뢰만 넘긴다 |
 
 - `auto`에서는 어느 규칙에도 없는 명령을 대화상자 대신 Claude Code의 classifier가 판단한다.
   deny와 ask, 좁은 allow는 그대로 적용된다.
@@ -185,9 +185,12 @@ orch handback T12 blocked --on coordinator --why "…" --needs "…" --option "�
 - ask는 사람이 답했다고 보장하지 않는다. 다른 session이 `herdr pane send-keys`로 대화상자에 답할 수 있다.
   스킬은 이를 금지하지만 설정으로 막지는 않는다.
 - `tsk status * done*` ask는 문장에 `done`이 든 다른 상태 변경에서도 묻는다(묻기만 하므로 받아들인다).
-- Codex에는 명령 단위 차단 목록(deny, ask)이 없어 지시문에만 의존한다. 특히 Codex master와 chief는
-  `auto_review`로 실행되므로 push, merge, `done`이 사용자에게 묻도록 **강제되지 않는다.** worker도
-  `auto_review`가 sandbox 밖 요청(네트워크가 필요한 push 포함)을 허용할 수 있다.
+- Codex에는 명령 단위 차단 목록(deny, ask)이 없어 지시문에만 의존한다. Codex master와 chief는 사용자 확인을
+  우선해 `auto_review`를 쓰지 않고 Codex 자신의 승인 설정(사용자 설정)으로 실행된다. 그 설정이 묻지 않는
+  모드라면 push, merge, `done`도 묻지 않는다. Codex worker는 `auto_review`가 sandbox 밖 요청(네트워크가
+  필요한 push 포함)을 허용할 수 있다.
+- worker의 `orch send`, `herdr agent prompt` deny는 다른 session에 지시를 보내는 일반적인 형태만 막는다.
+  `herdr pane send-keys`나 감싼 호출은 막지 못한다.
 - `~/.claude.json`은 실행 중인 Claude Code도 쓴다. orch는 값이 없을 때만 읽고 고쳐 바꿔 넣으므로, 그 사이에
   실행 중인 Claude Code가 쓴 변경은 **잃을 수 있다.**
 - `~/.claude.json`에는 계정 정보가 있다. orch는 임시 파일을 처음부터 `0600`으로 만들고(`O_EXCL`), 원본의

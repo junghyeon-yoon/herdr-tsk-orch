@@ -25,7 +25,9 @@
       "Bash(tsk trash:*)",
       "Bash(tsk status:*)",
       "Bash(orch dispatch:*)",
-      "Bash(orch notify:*)"
+      "Bash(orch notify:*)",
+      "Bash(orch send:*)",
+      "Bash(herdr agent prompt:*)"
     ]
   }
 }

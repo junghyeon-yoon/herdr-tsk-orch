@@ -55,8 +55,9 @@ Verified by unit tests only (fake HOME): the Claude worker, master and chief lau
 `--permission-mode auto` and the reviewer with `dontAsk`; worker deny and master ask rules; `orch init`
 sets only `projects.<repo root>.hasTrustDialogAccepted` in `~/.claude.json`, keeps every other value and
 the file mode, and creates no file when there is none; its temporary copy is `0600` before anything is
-written and is removed on failure; a symlinked file is updated through the link, which stays; `--print` changes nothing; Codex gets the trust
-override only for an initialised project.
+written and is removed on failure; a symlinked file is updated through the link, which stays; `--print`
+changes nothing; Codex gets the trust override only for an initialised project, and only the Codex
+worker gets `approvals_reviewer="auto_review"` (master and chief do not).
 
 Earlier manual checks (Claude Code 2.1.332, fake commands): deny and ask rules still apply in auto mode;
 `x push`, `env x push` and `/abs/x push` were caught by `Bash(x push:*)`; `x -C . push` and

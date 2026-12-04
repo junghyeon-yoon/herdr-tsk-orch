@@ -53,12 +53,11 @@ class MasterArgsTest(unittest.TestCase):
         self.assertNotIn("deny", permissions)
         self.assertIn("Bash(orch notify:*)", permissions["allow"])
 
-    def test_codex_master_trusts_only_the_given_project(self):
+    def test_codex_master_trusts_only_the_given_project_and_keeps_its_approvals(self):
         argv = orch.master_args(self.ENV, "codex", "standard", "/p")
-        self.assertIn('projects={"/p"={trust_level="trusted"}}', argv)
-        self.assertIn('approvals_reviewer="auto_review"', argv)
-        argv = orch.master_args(self.ENV, "codex", "standard")
-        self.assertFalse([a for a in argv if a.startswith("projects=")])
+        self.assertEqual(argv, ["-m", "c", "-c", 'projects={"/p"={trust_level="trusted"}}'])
+        self.assertFalse([a for a in argv if "approvals_reviewer" in a])
+        self.assertEqual(orch.master_args(self.ENV, "codex", "standard"), ["-m", "c"])
 
 
 class TrustClaudeTest(unittest.TestCase):

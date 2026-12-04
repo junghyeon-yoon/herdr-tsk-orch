@@ -151,11 +151,12 @@ class OrchTest(unittest.TestCase):
         reviewer = self.argv("reviewer", "claude", "standard")
         self.assertEqual(reviewer[reviewer.index("--permission-mode") + 1], "dontAsk")
 
-    def test_claude_worker_is_denied_push_merge_and_notify(self):
+    def test_claude_worker_is_denied_push_merge_and_messages_to_other_sessions(self):
         self.init()
         deny = json.loads(self.settings("worker", "claude", "small"))["permissions"]["deny"]
         for rule in ("Bash(git push:*)", "Bash(git merge:*)", "Bash(gh pr merge:*)",
-                     "Bash(gh pr create:*)", "Bash(orch notify:*)", "Bash(orch dispatch:*)"):
+                     "Bash(gh pr create:*)", "Bash(orch notify:*)", "Bash(orch dispatch:*)",
+                     "Bash(orch send:*)", "Bash(herdr agent prompt:*)"):
             self.assertIn(rule, deny)
 
     def test_compound_check_command_is_allowed_only_as_written(self):

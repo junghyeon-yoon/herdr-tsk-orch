@@ -14,8 +14,10 @@ them as `-c` arguments.
 
 ## Auto approval and folder trust (not verified: no `codex` on the machine that made this change)
 
-- Worker, master and chief get `-c approvals_reviewer="auto_review"`, so requests to leave the
-  sandbox go to Codex's reviewer instead of a dialog. The reviewer role keeps `-a never` and read-only.
+- Only the worker gets `-c approvals_reviewer="auto_review"`, so its requests to leave the sandbox go
+  to Codex's reviewer instead of a dialog. The reviewer role keeps `-a never` and read-only.
+- Master and chief get no approval override: the user's confirmation for push, merge and `done` comes
+  first, so they run with the user's own Codex approval settings.
 - For an initialised project, every role gets `-c projects={"<repo root>"={trust_level="trusted"}, ...}`
   (a worker also lists its worktree, since inheritance by worktrees is not documented). Nothing is
   written to `~/.codex/config.toml`; the override replaces the user's `projects` table for that
@@ -34,6 +36,6 @@ them as `-c` arguments.
 - If `~/.codex/config.toml` sets `sandbox_mode`, the permission profile above is ignored. `orch doctor`
   warns about it.
 - There is no command blocking equivalent to Claude's `deny` list. Commands such as
-  `tsk status ... done`, `git push` and `git merge` are held back by instructions only, and
+  `tsk status ... done`, `git push` and `git merge` are held back by instructions only, and a worker's
   `auto_review` may approve them.
 - A worker can write `refs`, so it can move other branches.

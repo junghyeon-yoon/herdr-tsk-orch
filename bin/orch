@@ -512,16 +512,17 @@ def option(argv, flag, default):
 
 
 def master_args(env, tool, tier, project=None):
-    """A master or the chief runs in auto mode; push, merge and `done` still ask the user.
+    """A Claude master or chief runs in auto mode; push, merge and `done` still ask the user.
 
     `project` is the initialised project root it opens in, trusted without a dialog.
+    A Codex master keeps Codex's own approvals: auto_review would let push, merge
+    and `done` through without the user.
     """
     if tool not in TOOLS or tier not in TIERS:
         die(f"unknown tool or tier: {tool} {tier}")
     model = env["models"][tool][tier]
     if tool == "codex":
-        trust = codex_trust(project) if project else []
-        return ["-m", model, *trust, "-c", 'approvals_reviewer="auto_review"']
+        return ["-m", model, *(codex_trust(project) if project else [])]
     settings = (REPO / "adapters" / "claude" / "master.json").read_text()
     return ["--model", model, "--permission-mode", "auto", "--settings", json.dumps(json.loads(settings))]
 
