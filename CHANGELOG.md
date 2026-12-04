@@ -5,10 +5,9 @@
 - 변경: Claude worker, master, chief를 `auto` 권한 모드로 시작한다. reviewer는 `dontAsk`(읽기 전용)를 유지한다.
   - worker deny 추가: `git merge`, `gh pr create`, `gh pr merge`, `orch dispatch`, `orch notify`. allow 추가: `git show`.
   - master와 chief에 ask 추가: `git push`, `git merge`, `gh pr merge`, `tsk status * done*`. allow 추가: `git show`.
-  - 검사 명령은 적힌 그대로와 `&&`, `||`, `;`로 나눈 각 부분을 allow에 넣는다.
-  - Codex worker, master, chief에 `approvals_reviewer="auto_review"`를 넘긴다(검증하지 못함).
+  - Codex worker, master, chief에 `approvals_reviewer="auto_review"`를 넘긴다(검증하지 못함). Codex master와 chief는 push, merge, `done`을 사용자에게 묻도록 강제되지 않는다.
   - 한계: 규칙은 문자열 형태만 본다. `git -C . push`, `sh -c`, alias, 스크립트는 막지 못하고 `auto`에서는 묻지 않고 실행될 수 있다. README의 "권한 모드와 폴더 신뢰" 참고.
-- 추가: `orch init`한 프로젝트의 폴더 신뢰를 자동 승인한다. Claude는 `orch init`과 session 시작 때 `~/.claude.json`에 repo root의 `hasTrustDialogAccepted`를 쓴다(worktree와 하위 디렉토리는 root를 따른다). Codex는 시작 인자 `-c projects=…`로 그 session에만 넘긴다(검증하지 못함). init하지 않은 폴더는 그대로 묻는다.
+- 추가: `orch init`한 프로젝트의 폴더 신뢰를 자동 승인한다. Claude는 `orch init`과 session 시작 때 `~/.claude.json`에 repo root의 `hasTrustDialogAccepted`를 쓴다(worktree와 하위 디렉토리는 root를 따른다). Codex는 시작 인자 `-c projects=…`로 그 session에만 넘긴다(검증하지 못함). init하지 않은 폴더는 그대로 묻는다. 임시 파일은 처음부터 `0600`이고 실패하면 지운다. symlink는 가리키는 파일을 고친다. 실행 중인 Claude Code가 같은 순간에 쓴 변경은 잃을 수 있다.
 - 반영하려면 설치된 plugin(또는 `orch setup`)을 갱신하고, worker 지시는 프로젝트마다 `orch init`을 다시 실행한 뒤 master와 chief session을 다시 연다.
 
 - 추가: `orch notify "<메시지>"`. 프로젝트 master가 사용자 확인이 필요한 사안을 chief에 `[from master <프로젝트>]` 한 줄로 알린다. chief가 없거나 받을 수 없으면 `not sent: …`만 출력하고 실패하지 않는다.

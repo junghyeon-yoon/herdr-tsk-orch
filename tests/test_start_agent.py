@@ -1,8 +1,11 @@
 import importlib.machinery
 import importlib.util
 import json
+import os
+import shutil
 import subprocess
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -56,6 +59,81 @@ class MasterArgsTest(unittest.TestCase):
         self.assertIn('approvals_reviewer="auto_review"', argv)
         argv = orch.master_args(self.ENV, "codex", "standard")
         self.assertFalse([a for a in argv if a.startswith("projects=")])
+
+
+class TrustClaudeTest(unittest.TestCase):
+    """trust_claude against a fake HOME: the real ~/.claude.json is never read."""
+
+    def setUp(self):
+        self.home = Path(tempfile.mkdtemp()).resolve()
+        self.addCleanup(shutil.rmtree, self.home)
+        patcher = mock.patch.object(orch, "HOME", self.home)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.original = json.dumps({"projects": {"/other": {"keep": 1}}})
+
+    def write(self, path):
+        path.write_text(self.original)
+        path.chmod(0o640)
+
+    def leftovers(self, *dirs):
+        return [p.name for d in dirs for p in d.iterdir() if ".orch-" in p.name]
+
+    def test_a_symlink_stays_and_its_target_is_updated(self):
+        real_dir = self.home / "dotfiles"
+        real_dir.mkdir()
+        real = real_dir / "claude.json"
+        self.write(real)
+        link = self.home / ".claude.json"
+        link.symlink_to(real)
+        orch.trust_claude("/p")
+        self.assertTrue(link.is_symlink())
+        self.assertEqual(os.readlink(link), str(real))
+        data = json.loads(real.read_text())
+        self.assertIs(data["projects"]["/p"]["hasTrustDialogAccepted"], True)
+        self.assertEqual(data["projects"]["/other"], {"keep": 1})
+        self.assertEqual(real.stat().st_mode & 0o777, 0o640)
+        self.assertEqual(self.leftovers(self.home, real_dir), [])
+
+    def test_a_failed_write_leaves_the_file_and_no_copy(self):
+        state = self.home / ".claude.json"
+        self.write(state)
+        modes = []
+
+        def copymode(source, target):
+            modes.append(os.stat(target).st_mode & 0o777)
+            raise OSError("disk full")
+
+        with mock.patch.object(orch.shutil, "copymode", side_effect=copymode):
+            orch.trust_claude("/p")
+        self.assertEqual(modes, [0o600])  # private before anything was written to it
+        self.assertEqual(state.read_text(), self.original)
+        self.assertEqual(self.leftovers(self.home), [])
+
+    def test_a_failed_rename_leaves_no_copy(self):
+        state = self.home / ".claude.json"
+        self.write(state)
+        with mock.patch.object(orch.os, "replace", side_effect=OSError("busy")):
+            orch.trust_claude("/p")
+        self.assertEqual(state.read_text(), self.original)
+        self.assertEqual(self.leftovers(self.home), [])
+
+    def test_a_copy_that_already_exists_is_not_touched(self):
+        state = self.home / ".claude.json"
+        self.write(state)
+        other = self.home / f".claude.json.orch-{os.getpid()}"
+        other.write_text("someone else's")
+        orch.trust_claude("/p")
+        self.assertEqual(other.read_text(), "someone else's")
+        self.assertEqual(state.read_text(), self.original)
+
+    def test_an_unknown_error_still_removes_the_copy(self):
+        state = self.home / ".claude.json"
+        self.write(state)
+        with mock.patch.object(orch.os, "replace", side_effect=KeyboardInterrupt):
+            with self.assertRaises(KeyboardInterrupt):
+                orch.trust_claude("/p")
+        self.assertEqual(self.leftovers(self.home), [])
 
 
 if __name__ == "__main__":

@@ -6,7 +6,6 @@ Standard library only; works with Python 3.9+.
 import fcntl
 import json
 import os
-import re
 import shutil
 import subprocess
 import sys
@@ -115,20 +114,32 @@ def trust_claude(project):
     state = HOME / ".claude.json"
     if not project or not state.exists():
         return  # Claude Code has not run here yet: it will ask once.
+    # Write through a symlink to the file it points at, so the link itself stays.
+    target = state.resolve()
     try:
-        data = json.loads(state.read_text())
+        data = json.loads(target.read_text())
         entry = data.setdefault("projects", {}).setdefault(project, {})
-    except (ValueError, AttributeError) as error:
+    except (OSError, ValueError, AttributeError) as error:
         print(f"  warn: {state} not changed ({error}): answer the trust dialog once")
         return
     if entry.get("hasTrustDialogAccepted") is True:
         return
     entry["hasTrustDialogAccepted"] = True
-    # Write beside it and rename, so a running Claude Code never reads half a file.
-    temporary = state.with_name(f"{state.name}.orch-{os.getpid()}")
-    temporary.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n")
-    shutil.copymode(state, temporary)
-    os.replace(temporary, state)
+    # The file holds account data: the copy is private from its first byte, then
+    # renamed over the original so a running Claude Code never reads half a file.
+    temporary = target.with_name(f"{target.name}.orch-{os.getpid()}")
+    try:
+        fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "w") as handle:
+            handle.write(json.dumps(data, indent=2, ensure_ascii=False) + "\n")
+        shutil.copymode(target, temporary)
+        os.replace(temporary, target)
+    except BaseException as error:
+        if not isinstance(error, FileExistsError):
+            temporary.unlink(missing_ok=True)
+        if not isinstance(error, OSError):
+            raise
+        print(f"  warn: {state} not changed ({error}): answer the trust dialog once")
 
 
 def codex_trust(*paths):
@@ -152,15 +163,6 @@ def project_settings(cwd):
 
 # ----------------------------------------------------------------- launch ----
 
-def check_rules(test):
-    """Allow the check command as written and each part of it.
-
-    Claude Code matches each part of a compound command (`a && b`) on its own.
-    """
-    parts = [test] + [p.strip() for p in re.split(r"&&|\|\||;", test)]
-    return [f"Bash({p}:*)" for p in dict.fromkeys(p for p in parts if p)]
-
-
 # A worker runs in auto mode: what no rule names is decided by Claude Code's
 # classifier instead of a dialog. Deny rules still hold (push, merge, `tsk status`).
 # The reviewer stays read-only: dontAsk refuses everything not allowed.
@@ -170,7 +172,7 @@ CLAUDE_MODES = {"worker": "auto", "reviewer": "dontAsk"}
 def claude_args(role, model, cwd):
     settings = json.loads((REPO / "adapters" / "claude" / f"{role}.json").read_text())
     test = project_settings(cwd)["test"]
-    settings["permissions"]["allow"].extend(check_rules(test))
+    settings["permissions"]["allow"].append(f"Bash({test}:*)")
     return ["--model", model, "--permission-mode", CLAUDE_MODES[role], "--settings", json.dumps(settings)]
 
 

@@ -167,8 +167,7 @@ orch handback T12 blocked --on coordinator --why "…" --needs "…" --option "�
 
 - `auto`에서는 어느 규칙에도 없는 명령을 대화상자 대신 Claude Code의 classifier가 판단한다.
   deny와 ask, 좁은 allow는 그대로 적용된다.
-- allow에는 읽기 명령, worker의 커밋과 `orch handback`, 프로젝트 검사 명령이 있다. 검사 명령은 적힌 그대로와
-  `&&`, `||`, `;`로 나눈 각 부분을 함께 허용한다(Claude Code는 복합 명령을 부분별로 맞춘다).
+- allow에는 읽기 명령, worker의 커밋과 `orch handback`, 프로젝트 검사 명령(적힌 그대로 하나)이 있다.
 - 폴더 신뢰: `orch init`과 Claude session 시작(`orch agent`, `orch master`, `orch chief`) 때
   `~/.claude.json`의 `projects.<repo root>.hasTrustDialogAccepted`를 `true`로 둔다. worktree와 하위
   디렉토리는 main checkout의 root 신뢰를 쓰므로 root 하나만 쓴다. 다른 값은 바꾸지 않는다.
@@ -186,10 +185,14 @@ orch handback T12 blocked --on coordinator --why "…" --needs "…" --option "�
 - ask는 사람이 답했다고 보장하지 않는다. 다른 session이 `herdr pane send-keys`로 대화상자에 답할 수 있다.
   스킬은 이를 금지하지만 설정으로 막지는 않는다.
 - `tsk status * done*` ask는 문장에 `done`이 든 다른 상태 변경에서도 묻는다(묻기만 하므로 받아들인다).
-- Codex에는 명령 단위 차단 목록이 없어 지시문에만 의존한다. `auto_review`가 sandbox 밖 요청(네트워크가
-  필요한 push 포함)을 허용할 수 있다.
-- `~/.claude.json`은 실행 중인 Claude Code도 쓴다. orch는 값이 없을 때만 옆 파일에 써서 바꿔 넣지만, 같은
-  순간에 Claude Code가 쓴 변경은 덮일 수 있다.
+- Codex에는 명령 단위 차단 목록(deny, ask)이 없어 지시문에만 의존한다. 특히 Codex master와 chief는
+  `auto_review`로 실행되므로 push, merge, `done`이 사용자에게 묻도록 **강제되지 않는다.** worker도
+  `auto_review`가 sandbox 밖 요청(네트워크가 필요한 push 포함)을 허용할 수 있다.
+- `~/.claude.json`은 실행 중인 Claude Code도 쓴다. orch는 값이 없을 때만 읽고 고쳐 바꿔 넣으므로, 그 사이에
+  실행 중인 Claude Code가 쓴 변경은 **잃을 수 있다.**
+- `~/.claude.json`에는 계정 정보가 있다. orch는 임시 파일을 처음부터 `0600`으로 만들고(`O_EXCL`), 원본의
+  권한을 복사한 뒤 바꿔 넣는다. 실패하면 임시 파일을 지우고 원본은 그대로 둔다. symlink면 가리키는 파일을
+  고치고 link는 그대로 둔다.
 
 ## 교훈 반영
 

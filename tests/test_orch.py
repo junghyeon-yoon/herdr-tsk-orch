@@ -158,12 +158,12 @@ class OrchTest(unittest.TestCase):
                      "Bash(gh pr create:*)", "Bash(orch notify:*)", "Bash(orch dispatch:*)"):
             self.assertIn(rule, deny)
 
-    def test_compound_check_command_is_allowed_whole_and_by_part(self):
+    def test_compound_check_command_is_allowed_only_as_written(self):
         self.orch("setup")
         self.orch("init", str(self.repo), "--test", "make lint && sh check.sh")
         allow = json.loads(self.settings("worker", "claude", "small"))["permissions"]["allow"]
-        for rule in ("Bash(make lint && sh check.sh:*)", "Bash(make lint:*)", "Bash(sh check.sh:*)"):
-            self.assertIn(rule, allow)
+        self.assertEqual([r for r in allow if "check.sh" in r or "make" in r],
+                         ["Bash(make lint && sh check.sh:*)"])
 
     def test_codex_trusts_only_an_initialised_project(self):
         self.init()
