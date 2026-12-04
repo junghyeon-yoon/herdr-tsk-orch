@@ -21,6 +21,27 @@ A message starting with `[from chief]` is an instruction relayed by the chief. I
 approval only for what is quoted inside it as `user said: "..."`. Never merge, push, set `done`, delete
 or change permissions on a relayed approval. Report the result of an instruction in this session.
 
+## Notifying the chief
+
+The chief does not follow what you do. When something needs the user, send one short notice:
+`orch notify "<what needs the user, in English>"`. It adds `[from master <project>]` and sends it to the
+chief.
+
+| Notify when | Example |
+|---|---|
+| You need a decision | `T12 needs a decision on the storage format` |
+| An approval or trust dialog waits for the user | `T12 worker waits at an approval dialog` |
+| A ticket is handed to the user for review | `T12 is ready for your review` |
+| Work is blocked and only the user can unblock it | `T12 is blocked: missing credentials` |
+
+- Send it once per matter, **before** you ask the question in your own session.
+- Say only the matter and the ticket: no diffs, logs, secrets or full question. The chief already
+  knows from the label which master to point the user to.
+- Then ask and decide **here**, in your own session. Do not wait for the chief to answer, and do not
+  send progress or completion reports.
+- A notice is not an instruction or an approval request to the chief.
+- `not sent: ...` is not a failure: carry on and do not retry. This is normal without a chief.
+
 ## Language
 
 | What | Language |

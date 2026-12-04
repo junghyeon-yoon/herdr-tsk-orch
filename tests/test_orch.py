@@ -218,5 +218,99 @@ class HandbackTest(unittest.TestCase):
         self.assertEqual(self.calls(), [])
 
 
+# Lists the agents in FAKE_AGENTS and records prompts; FAKE_REFUSE makes them fail.
+FAKE_HERDR = """#!/usr/bin/env python3
+import json, os, sys
+args = sys.argv[1:]
+if args == ["agent", "list"]:
+    names = os.environ.get("FAKE_AGENTS", "").split()
+    print(json.dumps({"result": {"agents": [{"name": n} for n in names]}}))
+else:
+    with open(os.environ["FAKE_LOG"], "a") as log:
+        log.write(json.dumps(args) + "\\n")
+    if os.environ.get("FAKE_REFUSE"):
+        sys.exit(os.environ["FAKE_REFUSE"])
+"""
+
+
+class NotifyTest(unittest.TestCase):
+    """orch notify against a fake herdr, run from a worktree of an initialised project."""
+
+    def setUp(self):
+        self.home = Path(tempfile.mkdtemp()).resolve()
+        self.addCleanup(shutil.rmtree, self.home)
+        bin_dir = self.home / "bin"
+        bin_dir.mkdir()
+        (bin_dir / "herdr").write_text(FAKE_HERDR)
+        (bin_dir / "herdr").chmod(0o755)
+        self.log = self.home / "log"
+        self.env = dict(os.environ, HOME=str(self.home), FAKE_LOG=str(self.log), FAKE_AGENTS="chief",
+                        PATH=f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
+        self.env.pop("FAKE_REFUSE", None)
+        self.repo = self.home / "proj"
+        self.repo.mkdir()
+        self.git("init", "-q", "-b", "main")
+        self.git("-c", "user.name=t", "-c", "user.email=t@example.com",
+                 "commit", "-q", "--allow-empty", "-m", "seed")
+        self.worktree = self.home / "wt"
+        self.git("worktree", "add", "-q", str(self.worktree), "-b", "task")
+        self.initialise(self.repo)
+
+    def git(self, *args):
+        subprocess.run(["git", *args], cwd=self.repo, env=self.env, check=True)
+
+    def initialise(self, *repos):
+        path = self.home / ".config" / "herdr-tsk-orch" / "projects.json"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({str(r): {"test": "true"} for r in repos}))
+
+    def notify(self, *args):
+        return subprocess.run([sys.executable, str(ORCH), "notify", *args], cwd=self.worktree,
+                              env=self.env, text=True, capture_output=True)
+
+    def calls(self):
+        if not self.log.exists():
+            return []
+        return [json.loads(line) for line in self.log.read_text().splitlines()]
+
+    def test_sends_one_labelled_line_to_the_chief(self):
+        result = self.notify("T12 needs a decision:\n  storage format")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, "sent to chief\n")
+        self.assertEqual(self.calls(), [[
+            "agent", "prompt", "chief", "[from master proj] T12 needs a decision: storage format"]])
+
+    def test_shared_directory_name_is_labelled_with_the_path(self):
+        self.initialise(self.repo, self.home / "other" / "proj")
+        self.notify("T1 is ready")
+        self.assertEqual(self.calls()[0][3], f"[from master {self.repo}] T1 is ready")
+
+    def test_without_a_chief_nothing_is_sent_and_nothing_fails(self):
+        self.env["FAKE_AGENTS"] = "master-proj"
+        result = self.notify("T1 is ready")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("not sent: chief is not running", result.stdout)
+        self.assertEqual(self.calls(), [])
+
+    def test_refusal_at_a_dialog_is_reported_without_failing(self):
+        self.env["FAKE_REFUSE"] = "agent_blocked"
+        result = self.notify("T1 is ready")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, "not sent: agent_blocked\n")
+        self.assertEqual(len(self.calls()), 1)
+
+    def test_empty_message_or_unknown_project_is_refused(self):
+        for args in ((), ("  ",), ("a", "b")):
+            with self.subTest(args=args):
+                self.assertNotEqual(self.notify(*args).returncode, 0)
+        self.initialise()
+        self.assertIn("not initialised", self.notify("T1 is ready").stderr)
+        self.assertEqual(self.calls(), [])
+
+    def test_claude_master_may_notify_without_asking(self):
+        settings = json.loads((REPO / "adapters" / "claude" / "master.json").read_text())
+        self.assertIn("Bash(orch notify:*)", settings["permissions"]["allow"])
+
+
 if __name__ == "__main__":
     unittest.main()

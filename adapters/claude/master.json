@@ -7,6 +7,7 @@
       "Bash(orch status:*)",
       "Bash(orch check:*)",
       "Bash(orch watch:*)",
+      "Bash(orch notify:*)",
       "Bash(herdr agent list:*)",
       "Bash(herdr agent read:*)",
       "Bash(git status:*)",

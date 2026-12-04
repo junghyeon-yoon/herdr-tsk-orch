@@ -99,10 +99,21 @@ herdr workspace마다 프로젝트 master를 하나씩 두고, 필요하면 그 
 | `orch master <프로젝트>` | 그 workspace에 `master-<이름>` session을 연다 (이미 있으면 알려준다) |
 | `orch status [프로젝트]` | master 상태, ticket 수, 사용자가 볼 것 |
 | `orch send <프로젝트> "<지시>"` | 프로젝트 master에게 지시 전달 |
+| `orch notify "<메시지>"` | 프로젝트 master가 chief에 확인 필요 알림 전달 |
 
-사용자는 프로젝트 master와 직접 대화해도 되고 chief를 거쳐도 된다. 사용자에게 하는 보고는 한국어,
-master 사이의 지시는 영어다. 대상은 `orch init`을 한 프로젝트다.
-`[from chief]` 표시는 약속일 뿐 인증이 아니다.
+chief는 업무를 프로젝트에 나눠 주고, 챙길 알림이 있는지 알려 준다. master의 모든 응답을 추적하지 않으며
+지시를 보낸 뒤에는 도착만 확인한다. 결정은 해당 master와 직접 대화해서 하는 것을 우선한다(chief를 거쳐
+전달할 수도 있다). 사용자에게 하는 보고는 한국어, master 사이의 지시와 알림은 영어다. 대상은 `orch init`을
+한 프로젝트다.
+
+master는 결정, 승인 대화상자, review 인계, 막힘처럼 사용자가 필요할 때 `orch notify`를 실행한다.
+
+- chief에는 `[from master <프로젝트>] <메시지>` 한 줄이 간다. 줄바꿈은 공백이 되고, 폴더 이름이 겹치는
+  프로젝트는 전체 경로를 쓴다.
+- chief가 없거나 대화상자에 있으면(herdr가 `agent_blocked`로 입력 전에 거부) `not sent: …`만 출력하고
+  종료 코드는 0이다. 다시 보내거나 쌓아 두지 않으므로, 놓친 것은 `orch status`로 확인한다.
+- Claude master는 `Bash(orch notify:*)`가 미리 허용돼 묻지 않고 보낸다.
+- 알림은 승인이나 지시가 아니다. `[from chief]`, `[from master …]` 표시는 약속일 뿐 인증이 아니다.
 
 ## 같은 파일 동시 수정 방지
 

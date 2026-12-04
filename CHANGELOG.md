@@ -2,6 +2,11 @@
 
 ## 미출시
 
+- 추가: `orch notify "<메시지>"`. 프로젝트 master가 사용자 확인이 필요한 사안을 chief에 `[from master <프로젝트>]` 한 줄로 알린다. chief가 없거나 받을 수 없으면 `not sent: …`만 출력하고 실패하지 않는다.
+  - chief는 master의 모든 응답을 추적하지 않고 지시의 도착만 확인한다. 결정은 해당 master와 직접 대화하는 것을 우선한다.
+  - 권한 추가: Claude master 설정에 `Bash(orch notify:*)` allow.
+  - 반영하려면 설치된 plugin(또는 `orch setup`)을 갱신하고 chief와 master session을 다시 연다.
+
 - 변경: `orchestrate` 스킬에서 동시 worker 2개 제한 문구를 삭제했다. 제한을 세거나 거부하는 코드는 없었다.
 
 - 변경: Claude worker는 `review`, `blocked`를 `orch handback T<n> <review|blocked> …`으로 전달한다. `tsk status`는 worker에게 모두 거부된다.

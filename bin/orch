@@ -437,7 +437,7 @@ def option(argv, flag, default):
 
 
 def master_args(env, tool, tier):
-    """A master runs with the user's own permissions; only read-only commands are pre-allowed."""
+    """A master runs with the user's own permissions; only read-only commands and `orch notify` are pre-allowed."""
     if tool not in TOOLS or tier not in TIERS:
         die(f"unknown tool or tier: {tool} {tier}")
     model = env["models"][tool][tier]
@@ -497,6 +497,35 @@ def cmd_send(argv):
     if result.returncode:
         die(f"not sent: {(result.stderr or result.stdout).strip()}")
     print(f"sent to {name}")
+
+
+def cmd_notify(argv):
+    """orch notify "<message>"  Tell the chief that this project needs the user."""
+    text = " ".join(argv[0].split()) if len(argv) == 1 else ""
+    if not text:
+        die(cmd_notify.__doc__)
+    cwd = os.getcwd()
+    project_settings(cwd)  # refuses a project that is not initialised
+    project = str(git_paths(cwd)[2].resolve())
+    # The directory name is what `orch master` takes, unless two projects share it.
+    label = Path(project).name
+    if sum(Path(p).name == label for p in initialised()) > 1:
+        label = project
+    # A notice is a courtesy: a chief that cannot take it never fails the master.
+    try:
+        if not any(a.get("name") == "chief" for a in fleet.agents()):
+            print("not sent: chief is not running")
+            return
+        # herdr refuses an agent at a dialog (agent_blocked) before typing anything.
+        result = subprocess.run(["herdr", "agent", "prompt", "chief", f"[from master {label}] {text}"],
+                                capture_output=True, text=True)
+    except (OSError, subprocess.CalledProcessError, ValueError, KeyError) as error:
+        print(f"not sent: {error}")
+        return
+    if result.returncode:
+        print(f"not sent: {(result.stderr or result.stdout).strip()}")
+        return
+    print("sent to chief")
 
 
 # ---------------------------------------------------------- watch / review ----
@@ -669,7 +698,7 @@ def cmd_doctor(argv):
 
 
 COMMANDS = {"setup": cmd_setup, "init": cmd_init, "agent": cmd_agent, "dispatch": cmd_dispatch,
-            "check": cmd_check, "master": cmd_master, "status": cmd_status, "send": cmd_send, "chief": cmd_chief, "keys": cmd_keys,
+            "check": cmd_check, "master": cmd_master, "status": cmd_status, "send": cmd_send, "notify": cmd_notify, "chief": cmd_chief, "keys": cmd_keys,
             "popup": cmd_popup, "ui": cmd_ui, "watch": cmd_watch, "review": cmd_review, "handback": cmd_handback, "lesson": cmd_lesson, "doctor": cmd_doctor}
 
 
