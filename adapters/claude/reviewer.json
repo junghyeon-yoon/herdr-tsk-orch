@@ -1,0 +1,23 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(tsk guide:*)",
+      "Bash(tsk list:*)",
+      "Bash(tsk reply:*)",
+      "Bash(git status:*)",
+      "Bash(git diff:*)",
+      "Bash(git log:*)",
+      "Bash(git show:*)"
+    ],
+    "deny": [
+      "Edit",
+      "Write",
+      "NotebookEdit",
+      "Bash(git push:*)",
+      "Bash(git commit:*)",
+      "Bash(tsk status:*)",
+      "Bash(tsk edit:*)",
+      "Bash(tsk dispatch:*)"
+    ]
+  }
+}

@@ -1,0 +1,635 @@
+#!/usr/bin/env python3
+"""orch: run a herdr + tsk multi-agent workflow with Claude Code or Codex.
+
+Standard library only; works with Python 3.9+.
+"""
+import fcntl
+import json
+import os
+import shutil
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parent.parent
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(REPO / "bin"))
+import fleet  # noqa: E402  (found next to this file, also when run through a link)
+import plugin  # noqa: E402
+import scope  # noqa: E402
+
+HOME = Path.home()
+NAME = "herdr-tsk-orch"
+LEGACY_NAME = "herdr-playbook"  # the name before 0.5.0
+CONFIG_DIR = HOME / ".config" / NAME
+ENV_FILE = CONFIG_DIR / "env.json"
+PROJECTS_FILE = CONFIG_DIR / "projects.json"
+LESSONS_FILE = CONFIG_DIR / "lessons.md"
+TSK_DIR = HOME / ".tsk"
+TIERS = ("small", "standard", "large")
+TOOLS = ("claude", "codex")
+SKILL_DIRS = {"claude": HOME / ".claude" / "skills", "codex": HOME / ".agents" / "skills"}
+
+
+def die(message):
+    sys.exit(f"orch: {message}")
+
+
+def out(*cmd, cwd=None):
+    return subprocess.check_output(cmd, text=True, cwd=cwd).strip()
+
+
+def read_json(path, default):
+    return json.loads(path.read_text()) if path.exists() else default
+
+
+def write_json(path, data):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n")
+
+
+def load_env():
+    if not ENV_FILE.exists():
+        die(f"{ENV_FILE} is missing: run `orch setup` first")
+    return read_json(ENV_FILE, {})
+
+
+def backup(path):
+    if path.exists():
+        shutil.copy2(path, f"{path}.bak-{time.strftime('%Y%m%d-%H%M%S')}")
+
+
+def markers(prefix, name):
+    return f"# >>> {prefix}:{name} >>>", f"# <<< {prefix}:{name} <<<"
+
+
+def replace_block(text, name, body):
+    """Insert or replace a marked block, leaving everything else untouched."""
+    start, end = markers(NAME, name)
+    block = f"{start}\n{body.rstrip()}\n{end}\n"
+    for prefix in (NAME, LEGACY_NAME):
+        old_start, old_end = markers(prefix, name)
+        if old_start in text and old_end in text:
+            head, rest = text.split(old_start, 1)
+            tail = rest.split(old_end, 1)[1].lstrip("\n")
+            return head + block + ("\n" + tail if tail else "")
+    return (text.rstrip() + "\n\n" if text.strip() else "") + block
+
+
+def migrate_config():
+    """Carry settings over from the old name."""
+    old = HOME / ".config" / LEGACY_NAME
+    if old.is_dir() and not CONFIG_DIR.exists():
+        old.rename(CONFIG_DIR)
+        print(f"  moved: {old} -> {CONFIG_DIR}")
+
+
+# ---------------------------------------------------------------- project ----
+
+def git_paths(cwd):
+    """Return (worktree git dir, common git dir, main checkout) for cwd."""
+    git_dir = out("git", "rev-parse", "--absolute-git-dir", cwd=cwd)
+    common = out("git", "rev-parse", "--path-format=absolute", "--git-common-dir", cwd=cwd)
+    return Path(git_dir), Path(common), Path(common).parent
+
+
+def project_settings(cwd):
+    # Read from the machine, never from the worktree: a worker must not be able
+    # to widen its own permissions by editing a file in its branch.
+    main = str(git_paths(cwd)[2].resolve())
+    settings = read_json(PROJECTS_FILE, {}).get(main)
+    if settings is None:
+        die(f"{main} is not initialised: run `orch init {main} --test \"<command>\"`")
+    return settings
+
+
+# ----------------------------------------------------------------- launch ----
+
+def claude_args(role, model, cwd):
+    settings = json.loads((REPO / "adapters" / "claude" / f"{role}.json").read_text())
+    test = project_settings(cwd)["test"]
+    settings["permissions"]["allow"].append(f"Bash({test}:*)")
+    mode = "acceptEdits" if role == "worker" else "dontAsk"
+    return ["--model", model, "--permission-mode", mode, "--settings", json.dumps(settings)]
+
+
+def codex_args(role, model, cwd):
+    """Codex permissions are computed per worktree.
+
+    The default workspace sandbox cannot commit in a git worktree, so the
+    worktree git dir and the shared object/ref stores are opened explicitly.
+    Hooks and git config stay protected.
+    """
+    rules = {str(TSK_DIR): "write"}
+    # Worktrees live under TSK_DIR, so they must be closed again for every role.
+    for protected in ("config.toml", "launchers", "worktrees"):
+        rules[str(TSK_DIR / protected)] = "read"
+    if role == "worker":
+        git_dir, common, _ = git_paths(cwd)
+        rules[str(Path(cwd).resolve())] = "write"
+        rules[str(git_dir)] = "write"
+        for name in ("objects", "refs", "logs"):
+            rules[str(common / name)] = "write"
+        base, approval = ":workspace", "on-request"
+    else:
+        rules[str(Path(cwd).resolve())] = "read"
+        base, approval = ":read-only", "never"
+    table = ",".join(f"{json.dumps(k)}={json.dumps(v)}" for k, v in rules.items())
+    return [
+        "-m", model,
+        "-c", 'default_permissions="orch"',
+        "-c", f"permissions.orch.extends={json.dumps(base)}",
+        "-c", f"permissions.orch.filesystem={{{table}}}",
+        "-a", approval,
+    ]
+
+
+def agent_args(env, role, tool, tier, cwd):
+    if tool == "default":
+        tool = env["default_tool"]
+    if tool not in TOOLS or tier not in TIERS:
+        die(f"unknown tool or tier: {tool} {tier}")
+    model = env["models"][tool][tier]
+    build = claude_args if tool == "claude" else codex_args
+    return tool, build(role, model, cwd)
+
+
+def cmd_agent(argv):
+    """orch agent <worker|reviewer> <default|claude|codex> <tier> [--print] [prompt]"""
+    if len(argv) < 3 or argv[0] not in ("worker", "reviewer"):
+        die(cmd_agent.__doc__)
+    role, tool, tier, rest = argv[0], argv[1], argv[2], argv[3:]
+    show = rest[:1] == ["--print"]
+    if show:
+        rest = rest[1:]
+    tool, args = agent_args(load_env(), role, tool, tier, os.getcwd())
+    command = [tool, *args, *rest]
+    if show:
+        print(json.dumps(command, ensure_ascii=False))
+        return
+    # exec so that herdr detects the agent itself, not this wrapper.
+    os.execvp(tool, command)
+
+
+# ------------------------------------------------------------------ setup ----
+
+def profiles_block(existing, orch_path):
+    lines = []
+    for name, tool, tier in [(t, "default", t) for t in TIERS] + [
+        (f"{tool}-{t}", tool, t) for tool in TOOLS for t in TIERS
+    ]:
+        if f"[agent.{name}]" in existing:
+            print(f"  keep: [agent.{name}] already exists outside the playbook block")
+            continue
+        command = json.dumps([str(orch_path), "agent", "worker", tool, tier])
+        lines.append(f"[agent.{name}]\ncommand = {command}\n")
+    return "\n".join(lines)
+
+
+def strip_block(text, name):
+    for prefix in (NAME, LEGACY_NAME):
+        start, end = markers(prefix, name)
+        if start in text and end in text:
+            head, rest = text.split(start, 1)
+            text = head + rest.split(end, 1)[1]
+    return text
+
+
+def link(source, target):
+    target.parent.mkdir(parents=True, exist_ok=True)
+    if target.is_symlink():
+        target.unlink()
+    elif target.exists():
+        print(f"  keep: {target} exists and is not a link")
+        return
+    target.symlink_to(source)
+    print(f"  link: {target}")
+
+
+def cmd_setup(argv):
+    """orch setup [--default-tool claude|codex]"""
+    migrate_config()
+    env = read_json(ENV_FILE, None) or json.loads((REPO / "config" / "env.example.json").read_text())
+    if "--default-tool" in argv:
+        env["default_tool"] = argv[argv.index("--default-tool") + 1]
+    if env["default_tool"] not in TOOLS:
+        die(f"unknown tool: {env['default_tool']}")
+    write_json(ENV_FILE, env)
+    print(f"  config: {ENV_FILE} (default tool: {env['default_tool']})")
+
+    orch_path = HOME / ".local" / "bin" / "orch"
+    link(REPO / "bin" / "orch", orch_path)
+    for tool in TOOLS:
+        for skill in sorted((REPO / "skills").iterdir()):
+            link(skill, SKILL_DIRS[tool] / skill.name)
+
+    config = TSK_DIR / "config.toml"
+    TSK_DIR.mkdir(mode=0o700, exist_ok=True)
+    text = config.read_text() if config.exists() else ""
+    body = profiles_block(strip_block(text, "agents"), orch_path)
+    updated = replace_block(text, "agents", body)
+    if updated != text:
+        backup(config)
+        config.write_text(updated)
+        print(f"  profiles: {config}")
+    # Shortcuts call the plugin, so they are added only when run from it.
+    if os.environ.get("HERDR_PLUGIN_ID") == plugin.PLUGIN_ID or "--keys" in argv:
+        cmd_keys([])
+
+
+KEYS = (("prefix+u", "status"), ("prefix+m", "master"), ("prefix+shift+m", "chief"))
+
+
+def keys_block(existing):
+    entries = []
+    for key, action in KEYS:
+        if f'"{key}"' in existing:
+            print(f"  keep: {key} is already bound")
+            continue
+        entries.append(f'[[keys.command]]\nkey = "{key}"\ntype = "plugin_action"\n'
+                       f'command = "{plugin.PLUGIN_ID}.{action}"\n')
+    return "\n".join(entries)
+
+
+def cmd_keys(argv):
+    """orch keys  Bind the plugin shortcuts in the herdr config."""
+    config = Path(os.environ.get("HERDR_CONFIG_PATH") or HOME / ".config" / "herdr" / "config.toml")
+    text = config.read_text() if config.exists() else ""
+    updated = replace_block(text, "keys", keys_block(strip_block(text, "keys")))
+    if updated == text:
+        return
+    config.parent.mkdir(parents=True, exist_ok=True)
+    backup(config)
+    config.write_text(updated)
+    if shutil.which("herdr"):
+        if subprocess.run(["herdr", "config", "check"], capture_output=True).returncode:
+            config.write_text(text)
+            die(f"herdr rejected the shortcuts: {config} was left as it was")
+        subprocess.run(["herdr", "server", "reload-config"], capture_output=True)
+    print(f"  shortcuts: {config}")
+
+
+def cmd_popup(argv):
+    """orch popup <entry>  (used by the herdr plugin actions)"""
+    if len(argv) != 1 or argv[0] not in plugin.ENTRIES:
+        die(cmd_popup.__doc__)
+    sys.exit(subprocess.run(plugin.popup_command(argv[0])).returncode)
+
+
+def cmd_ui(argv):
+    """orch ui <entry>  (used by the herdr plugin popups)"""
+    if len(argv) != 1 or argv[0] not in plugin.ENTRIES:
+        die(cmd_ui.__doc__)
+    plugin.run_ui(argv[0], sys.modules[__name__])
+
+
+def cmd_chief(argv):
+    """orch chief [--tool claude|codex] [--tier standard]  Open the chief master session."""
+    env = load_env()
+    running = next((a for a in fleet.agents() if a.get("name") == "chief"), None)
+    if running:
+        out("herdr", "agent", "focus", "chief")
+        print(f"chief is already running ({running['agent_status']}, pane {running['pane_id']})")
+        return
+    tool = option(argv, "--tool", env["default_tool"])
+    args = master_args(env, tool, option(argv, "--tier", "standard"))
+    cwd = option(argv, "--cwd", os.getcwd())
+    target = option(argv, "--workspace", os.environ.get("HERDR_WORKSPACE_ID"))
+    where = ["--workspace", target] if target else []
+    pane = fleet.herdr("tab", "create", *where, "--cwd", cwd, "--label", "chief", "--no-focus")["root_pane"]["pane_id"]
+    try:
+        start_agent("chief", tool, pane, args)
+    except RuntimeError as error:
+        if "agent_not_ready" in str(error):
+            die(f"chief waits at a dialog in pane {pane}: answer it first")
+        subprocess.run(["herdr", "pane", "close", pane], capture_output=True)
+        die(f"chief did not start: {error}")
+    prompt = (REPO / "templates" / "chief-prompt.txt").read_text()
+    out("herdr", "agent", "prompt", "chief", prompt.strip())
+    out("herdr", "agent", "focus", "chief")
+    print(f"chief started in pane {pane}")
+
+
+# ------------------------------------------------------------------- init ----
+
+def refresh_language(current, section):
+    """Update only the language lines of an existing section; keep user edits."""
+    # The Korean prefixes are from sections written by 0.3 and 0.4.
+    prefixes = ("- tsk ticket content language:", "- Other language (",
+                "- tsk에 쓰는 내용의 언어:", "- tsk ticket 내용의 언어:", "- 그 밖의 언어(")
+    fresh = [l for l in section.splitlines() if l.startswith(prefixes)]
+    result, placed = [], False
+    for line in current.splitlines():
+        if not line.startswith(prefixes):
+            result.append(line)
+        elif not placed:
+            result.extend(fresh)
+            placed = True
+    return "\n".join(result) + "\n"
+
+
+def cmd_init(argv):
+    """orch init <repo> --test "<command>" [--lang ko]"""
+    if not argv or "--test" not in argv:
+        die(cmd_init.__doc__)
+    repo = Path(argv[0]).expanduser().resolve()
+    test = argv[argv.index("--test") + 1]
+    lang = argv[argv.index("--lang") + 1] if "--lang" in argv else "ko"
+    if git_paths(repo)[2].resolve() != repo:
+        die(f"{repo} is not the root of a main git checkout")
+    language = {"ko": "Korean", "en": "English"}.get(lang, lang)
+
+    config = TSK_DIR / "config.toml"
+    text = config.read_text() if config.exists() else ""
+    block = f"project:{repo}"
+    header = f"[project.{json.dumps(str(repo))}]"
+    others = strip_block(text, block)
+    short = "~/" + str(repo.relative_to(HOME)) if HOME in repo.parents else str(repo)
+    if header in others or f"[project.{json.dumps(short)}]" in others:
+        die(f"{config} already has settings for this project: remove them first")
+    prompt = (REPO / "templates" / "worker-prompt.txt").read_text()
+    prompt = prompt.replace("@LANGUAGE@", language).replace("@TEST@", test).replace("@REPO@", str(repo))
+    body = f'{header}\nreview_on = "coordinator"\nprompt_append = {json.dumps(prompt, ensure_ascii=False)}\n'
+    backup(config)
+    config.parent.mkdir(mode=0o700, exist_ok=True)
+    config.write_text(replace_block(text, block, body))
+
+    projects = read_json(PROJECTS_FILE, {})
+    projects[str(repo)] = {"test": test, "lang": lang}
+    write_json(PROJECTS_FILE, projects)
+
+    agents = repo / "AGENTS.md"
+    section = (REPO / "templates" / "AGENTS.section.md").read_text()
+    section = section.replace("@LANGUAGE@", language).replace("@TEST@", test)
+    current = agents.read_text() if agents.exists() else ""
+    if not any(h in current for h in ("## herdr/tsk collaboration", "## herdr/tsk 협업")):
+        agents.write_text((current.rstrip() + "\n\n" if current.strip() else "") + section)
+    else:
+        agents.write_text(refresh_language(current, section))
+    claude = repo / "CLAUDE.md"
+    current = claude.read_text() if claude.exists() else ""
+    if "@AGENTS.md" not in current:
+        claude.write_text((current.rstrip() + "\n\n" if current.strip() else "") + "@AGENTS.md\n")
+    print(f"initialised {repo}\nReview and commit AGENTS.md and CLAUDE.md before dispatching.")
+
+
+# ------------------------------------------------------------- file scope ----
+
+def cmd_dispatch(argv):
+    """orch dispatch T1  Dispatch only if no unmerged ticket holds the same files."""
+    if len(argv) != 1:
+        die(cmd_dispatch.__doc__)
+    info = scope.task(argv[0])
+    number = info["number"]
+    repo = info.get("project")
+    if not repo:
+        die(f"T{number} has no project")
+    CONFIG_DIR.mkdir(parents=True, exist_ok=True)
+    # One check-and-launch at a time, so two calls cannot both pass.
+    with (CONFIG_DIR / "dispatch.lock").open("w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        info = scope.task(number)
+        paths = scope.declared(info.get("notes"))
+        if paths is None:
+            die(f"refused: T{number} has no 'Files:' (or '수정 파일:') line in its notes (use 'Files: none' for none)")
+        waiting = [f"T{a['task']}" for a in info.get("after") or [] if not a.get("done")]
+        if waiting:
+            die(f"refused: T{number} runs after {', '.join(waiting)}, which is not done")
+        found = scope.conflicts(repo, number, paths)
+        if found:
+            die("refused:\n" + "\n".join(
+                f"  {', '.join(shared)}: held by T{other} ({status}, not merged)"
+                for other, status, shared in found))
+        sys.stdout.flush()
+        result = subprocess.run(["tsk", "dispatch", f"T{number}"], cwd=repo)
+    sys.exit(result.returncode)
+
+
+def report_scope(info):
+    problems = scope.check(info["project"], info)
+    for problem in problems:
+        print(f"SCOPE T{info['number']}: {problem}")
+    return problems
+
+
+def cmd_check(argv):
+    """orch check T1  Compare the files a ticket changed with its declaration and other tickets."""
+    if len(argv) != 1:
+        die(cmd_check.__doc__)
+    info = scope.task(argv[0])
+    if report_scope(info):
+        sys.exit(1)
+    print(f"T{info['number']}: within its declared files, no overlap")
+
+
+# ---------------------------------------------------------------- masters ----
+
+def initialised():
+    projects = read_json(PROJECTS_FILE, {})
+    if not projects:
+        die("no project is initialised: run `orch init <repo> --test \"<command>\"`")
+    return projects
+
+
+def option(argv, flag, default):
+    return argv[argv.index(flag) + 1] if flag in argv else default
+
+
+def master_args(env, tool, tier):
+    """A master runs with the user's own permissions; only read-only commands are pre-allowed."""
+    if tool not in TOOLS or tier not in TIERS:
+        die(f"unknown tool or tier: {tool} {tier}")
+    model = env["models"][tool][tier]
+    if tool == "codex":
+        return ["-m", model]
+    settings = (REPO / "adapters" / "claude" / "master.json").read_text()
+    return ["--model", model, "--settings", json.dumps(json.loads(settings))]
+
+
+def cmd_master(argv):
+    """orch master <project> [--tool claude|codex] [--tier standard]  Open that project's master session."""
+    if not argv:
+        die(cmd_master.__doc__)
+    env, projects = load_env(), initialised()
+    project = fleet.resolve(argv[0], projects)
+    name = fleet.master_name(project, projects)
+    running = next((a for a in fleet.agents() if a.get("name") == name), None)
+    if running:
+        print(f"{name} is already running ({running['agent_status']}, pane {running['pane_id']})")
+        return
+    tool = option(argv, "--tool", env["default_tool"])
+    args = master_args(env, tool, option(argv, "--tier", "standard"))
+    pane = fleet.open_pane(project)
+    try:
+        start_agent(name, tool, pane, args)
+    except RuntimeError as error:
+        if "agent_not_ready" in str(error):
+            die(f"{name} waits at a dialog in pane {pane}: answer it, then run `orch send`")
+        subprocess.run(["herdr", "pane", "close", pane], capture_output=True)
+        die(f"{name} did not start: {error}")
+    prompt = (REPO / "templates" / "master-prompt.txt").read_text().replace("@REPO@", project)
+    out("herdr", "agent", "prompt", name, prompt.strip())
+    print(f"{name} started in pane {pane}")
+
+
+def cmd_status(argv):
+    """orch status [project]  Show every project: its master, tickets and what needs you."""
+    projects = initialised()
+    chosen = [fleet.resolve(argv[0], projects)] if argv else sorted(projects)
+    live = fleet.agents()
+    for project in chosen:
+        print("\n".join(fleet.report(project, projects, live)))
+
+
+def cmd_send(argv):
+    """orch send <project> "<message>" [--wait]  Send an instruction to a project master."""
+    if len(argv) < 2:
+        die(cmd_send.__doc__)
+    projects = initialised()
+    name = fleet.master_name(fleet.resolve(argv[0], projects), projects)
+    if not any(a.get("name") == name for a in fleet.agents()):
+        die(f"{name} is not running: start it with `orch master {argv[0]}`")
+    command = ["herdr", "agent", "prompt", name, f"[from chief] {argv[1]}"]
+    if "--wait" in argv[2:]:
+        command += ["--wait", "--timeout", "540000"]
+    result = subprocess.run(command, capture_output=True, text=True)
+    if result.returncode:
+        die(f"not sent: {(result.stderr or result.stdout).strip()}")
+    print(f"sent to {name}")
+
+
+# ---------------------------------------------------------- watch / review ----
+
+def panes():
+    return json.loads(out("herdr", "pane", "list"))["result"]["panes"]
+
+
+def cmd_watch(argv):
+    """orch watch T1 [T2 ...]  Return when all are handed back or a pane needs approval."""
+    if not argv:
+        die(cmd_watch.__doc__)
+    deadline = time.time() + 540
+    time.sleep(15)
+    while True:
+        tasks = {n: scope.task(n) for n in argv}
+        spaces = {(t.get("dispatch") or {}).get("herdr_workspace_id") for t in tasks.values()}
+        blocked = [p["pane_id"] for p in panes()
+                   if p["workspace_id"] in spaces and p.get("agent_status") == "blocked"]
+        states = {n: t["status"] for n, t in tasks.items()}
+        done = all(s in ("review", "blocked") for s in states.values())
+        if done or blocked or time.time() > deadline:
+            note = "" if done or blocked else "timeout"
+            print("tasks", states, "needs-approval", blocked, note)
+            return
+        time.sleep(15)
+
+
+def start_agent(name, tool, pane, args, attempts=20, delay=0.5):
+    """A freshly split pane is briefly busy while its shell starts: wait for it."""
+    command = ["herdr", "agent", "start", name, "--kind", tool, "--pane", pane, "--", *args]
+    for _ in range(attempts):
+        result = subprocess.run(command, capture_output=True, text=True)
+        if result.returncode == 0:
+            return
+        if "agent_pane_busy" not in result.stdout + result.stderr:
+            break
+        time.sleep(delay)
+    raise RuntimeError((result.stderr or result.stdout).strip())
+
+
+def reviewer_for(assignee, env):
+    """The reviewer is never a lower tier than the author."""
+    parts = (assignee or "").split("-")
+    tier = parts[-1] if parts[-1] in TIERS else "standard"
+    author = parts[0] if parts[0] in TOOLS else env["default_tool"]
+    tool = env.get("review_tool") or author
+    return tool, "large" if tier == "large" else "standard"
+
+
+def cmd_review(argv):
+    """orch review T1  Start a read-only reviewer beside the worker and wait for it."""
+    if len(argv) != 1:
+        die(cmd_review.__doc__)
+    env = load_env()
+    info = scope.task(argv[0])
+    number = info["number"]
+    if info["status"] != "review":
+        die(f"T{number} is {info['status']}, not review")
+    report_scope(info)
+    dispatch = info["dispatch"]
+    worktree = dispatch["worktree"]
+    tool, tier = reviewer_for(info.get("assignee"), env)
+    tool, args = agent_args(env, "reviewer", tool, tier, worktree)
+    settings = project_settings(worktree)
+    builder = next((p["pane_id"] for p in panes()
+                    if p["workspace_id"] == dispatch.get("herdr_workspace_id")), None)
+    if builder is None:
+        die(f"no herdr pane for T{number}")
+    split = json.loads(out("herdr", "pane", "split", builder, "--direction", "right",
+                           "--cwd", worktree, "--no-focus"))
+    pane = split["result"]["pane"]["pane_id"]
+    name = f"t{number}-review-{int(time.time()) % 100000}"
+    try:
+        start_agent(name, tool, pane, args)
+    except RuntimeError as error:
+        # A reviewer waiting at a dialog keeps its pane so the user can answer it.
+        if "agent_not_ready" not in str(error):
+            subprocess.run(["herdr", "pane", "close", pane], capture_output=True)
+        die(f"reviewer did not start: {error}")
+    prompt = (REPO / "templates" / "reviewer-prompt.txt").read_text()
+    for key, value in (("@NUMBER@", str(number)), ("@BASE@", dispatch["base_commit"]),
+                       ("@TEST@", settings["test"])):
+        prompt = prompt.replace(key, value)
+    print(f"reviewer {name}: {tool} {env['models'][tool][tier]} (pane {pane})")
+    print(out("herdr", "agent", "prompt", name, prompt.strip(), "--wait", "--timeout", "400000"))
+
+
+# ------------------------------------------------------- lesson / doctor ----
+
+def cmd_lesson(argv):
+    """orch lesson "<situation>" "<problem>" "<proposed rule>" """
+    if len(argv) != 3:
+        die(cmd_lesson.__doc__)
+    LESSONS_FILE.parent.mkdir(parents=True, exist_ok=True)
+    with LESSONS_FILE.open("a") as handle:
+        handle.write(f"\n## {time.strftime('%Y-%m-%d')}\n- Situation: {argv[0]}\n- Problem: {argv[1]}\n- Proposal: {argv[2]}\n")
+    print(f"recorded in {LESSONS_FILE} (local only, never committed)")
+
+
+def cmd_doctor(argv):
+    """orch doctor"""
+    ok = True
+    for name in ("git", "herdr", "tsk", "claude", "codex", "gh"):
+        path = shutil.which(name)
+        print(f"{'ok     ' if path else 'missing'} {name}")
+        if not path and name in ("git", "herdr", "tsk"):
+            ok = False
+    for path in (ENV_FILE, TSK_DIR / "config.toml", *(d / name for d in SKILL_DIRS.values() for name in ("orchestrate", "oversee"))):
+        print(f"{'ok     ' if path.exists() else 'missing'} {path}")
+    codex = HOME / ".codex" / "config.toml"
+    if codex.exists() and any(l.strip().startswith("sandbox_mode") for l in codex.read_text().splitlines()):
+        print(f"warn    {codex} sets sandbox_mode: Codex then ignores the permission profile orch passes")
+        ok = False
+    sys.exit(0 if ok else 1)
+
+
+COMMANDS = {"setup": cmd_setup, "init": cmd_init, "agent": cmd_agent, "dispatch": cmd_dispatch,
+            "check": cmd_check, "master": cmd_master, "status": cmd_status, "send": cmd_send, "chief": cmd_chief, "keys": cmd_keys,
+            "popup": cmd_popup, "ui": cmd_ui, "watch": cmd_watch, "review": cmd_review, "lesson": cmd_lesson, "doctor": cmd_doctor}
+
+
+def main(argv):
+    if not argv or argv[0] not in COMMANDS:
+        print("usage: orch <command>\n" + "\n".join(f"  {f.__doc__.splitlines()[0]}" for f in COMMANDS.values()))
+        sys.exit(0 if argv in ([], ["--help"], ["-h"]) else 2)
+    try:
+        COMMANDS[argv[0]](argv[1:])
+    except scope.ScopeError as error:
+        die(f"refused: {error}")
+    except LookupError as error:
+        die(error.args[0])
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])

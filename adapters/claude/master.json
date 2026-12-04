@@ -1,0 +1,17 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(tsk guide:*)",
+      "Bash(tsk help:*)",
+      "Bash(tsk list:*)",
+      "Bash(orch status:*)",
+      "Bash(orch check:*)",
+      "Bash(orch watch:*)",
+      "Bash(herdr agent list:*)",
+      "Bash(herdr agent read:*)",
+      "Bash(git status:*)",
+      "Bash(git log:*)",
+      "Bash(git diff:*)"
+    ]
+  }
+}

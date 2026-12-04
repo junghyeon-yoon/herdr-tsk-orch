@@ -1,0 +1,143 @@
+# herdr-tsk-orch
+
+[herdr](https://herdr.dev)와 [tsk](https://gettsk.sh)로 master 에이전트가 worker 에이전트에게
+일을 나눠 맡기는 반자동 흐름. Claude Code와 OpenAI Codex CLI를 대상으로 한다.
+
+## herdr plugin으로 설치
+
+```sh
+herdr plugin install junghyeon-yoon/herdr-tsk-orch
+herdr plugin action invoke setup --plugin herdr-tsk-orch   # 도구 설치, 설정, 단축키
+```
+
+`setup`은 팝업에서 실행할 명령을 먼저 보여주고 확인을 받는다. herdr와 `python3`는 미리 있어야 한다.
+
+| 단축키 | 동작 | action |
+|---|---|---|
+| `prefix+u` | 프로젝트별 현황 | `status` |
+| `prefix+m` | 지금 패널의 프로젝트 master 열기 (필요하면 초기화) | `master` |
+| `prefix+shift+m` | 총괄 master 열기 | `chief` |
+| (없음) | 프로젝트 초기화, 설치, 점검 | `init`, `setup`, `doctor` |
+
+단축키가 없는 동작은 `herdr plugin action invoke <action> --plugin herdr-tsk-orch`로 실행한다.
+이미 쓰는 키와 겹치면 그 단축키는 등록하지 않는다.
+
+업데이트: `herdr plugin update herdr-tsk-orch` 후 `setup`을 다시 실행한다(`orch`와 스킬 링크가 plugin 폴더를 가리킨다).
+삭제: `herdr plugin uninstall herdr-tsk-orch`. `config.toml`의 `herdr-tsk-orch` 표시 블록, 링크,
+`~/.config/herdr-tsk-orch`는 남으므로 직접 지운다.
+
+## plugin 없이 설치 (컴퓨터마다 한 번)
+
+Homebrew가 필요하다.
+
+```sh
+git clone https://github.com/junghyeon-yoon/herdr-tsk-orch && cd herdr-tsk-orch
+./install.sh --dry-run                        # 실행할 명령만 보기
+./install.sh --tools claude,codex --default-tool claude
+claude            # 로그인
+codex login       # 로그인
+gh auth login
+orch doctor
+```
+
+`~/.local/bin`이 PATH에 있어야 `orch`를 이름으로 실행할 수 있다.
+plugin 단축키까지 직접 설치하려면 `orch keys`를 쓴다(plugin이 등록돼 있어야 동작한다).
+저장소 폴더를 옮기면 `./install.sh`를 다시 실행한다(스킬과 `orch`는 링크다).
+
+설치 스크립트가 하는 일:
+
+| 대상 | 내용 |
+|---|---|
+| 도구 | 없는 것만 설치: herdr, tsk, gh, claude-code, codex |
+| `~/.config/herdr-tsk-orch/env.json` | 기본 도구와 등급별 모델 (처음 한 번 생성) |
+| `~/.tsk/config.toml` | 표시된 블록에 `small`/`standard`/`large`, `claude-*`, `codex-*` 프로필 (변경 전 백업) |
+| `~/.claude/skills`, `~/.agents/skills` | `orchestrate` 스킬 링크 |
+| herdr, tsk | 에이전트 연동, tsk 스킬, 단축키 |
+
+## 프로젝트마다 한 번
+
+```sh
+orch init ~/code/my-project --test "make test" --lang ko
+```
+
+`--lang`은 tsk ticket 내용의 언어다. agent 간, session 간, session 안에서는 별도 요청이 없으면 영어를 쓴다.
+`AGENTS.md`, `CLAUDE.md`를 만들거나 덧붙인다. 확인하고 커밋한 뒤 dispatch한다.
+검사 명령은 worker가 스스로 바꿀 수 없도록 `~/.config/herdr-tsk-orch/projects.json`에 저장한다.
+
+## 사용
+
+herdr에서 프로젝트 폴더로 이동해 에이전트를 실행하고 요청한다.
+
+- Claude Code: `/orchestrate <요청>` (총괄은 `/oversee`)
+- Codex: `$orchestrate <요청>`
+- 스킬을 지원하지 않는 도구: "`skills/orchestrate/SKILL.md`를 읽고 따라라"
+
+| 명령 | 용도 |
+|---|---|
+| `orch dispatch T1` | 같은 파일을 가진 미병합 ticket이 없을 때만 실행 |
+| `orch check T1` | 선언 밖 수정과 겹침 확인 |
+| `orch watch T1 T2` | 보고 또는 승인 대기까지 감시 |
+| `orch review T1` | 읽기 전용 reviewer 실행 |
+| `orch lesson "상황" "문제" "제안"` | 교훈 기록 (이 컴퓨터에만) |
+| `orch doctor` | 설치 상태 확인 |
+
+모델은 `env.json`에서 바꾼다. `review_tool`을 `"codex"`처럼 지정하면 다른 도구로 교차 리뷰한다.
+Codex 모델 ID는 확인되지 않은 예시이므로 계정에서 쓸 수 있는 값으로 맞춘다.
+
+## 프로젝트별 master와 총괄 master
+
+herdr workspace마다 프로젝트 master를 하나씩 두고, 필요하면 그 위에 총괄 master(chief)를 둔다.
+
+```
+사용자 ── chief (/oversee) ──┬── master-project-a ── worker, reviewer
+                            └── master-project-b ── worker, reviewer
+```
+
+| 명령 | 용도 |
+|---|---|
+| `orch master <프로젝트>` | 그 workspace에 `master-<이름>` session을 연다 (이미 있으면 알려준다) |
+| `orch status [프로젝트]` | master 상태, ticket 수, 사용자가 볼 것 |
+| `orch send <프로젝트> "<지시>"` | 프로젝트 master에게 지시 전달 |
+
+사용자는 프로젝트 master와 직접 대화해도 되고 chief를 거쳐도 된다. 사용자에게 하는 보고는 한국어,
+master 사이의 지시는 영어다. 대상은 `orch init`을 한 프로젝트다.
+`[from chief]` 표시는 약속일 뿐 인증이 아니다.
+
+## 같은 파일 동시 수정 방지
+
+ticket마다 worktree가 따로라 서로 덮어쓰지는 않지만, 병합할 때 충돌할 수 있다.
+그래서 ticket은 자기 작업이 base 브랜치에 들어갈 때까지 파일을 "점유"한다.
+
+- 설명에 `수정 파일:` 줄을 적는다. 없으면 `orch dispatch`가 거부한다.
+- 점유 범위는 선언한 경로와 실제로 바뀐 파일(커밋 전 변경 포함)이다.
+- 병합(squash 포함)하거나 브랜치를 지우면 `done` ticket의 점유가 풀린다.
+- `orch review`와 `orch check`는 선언 밖 수정을 `SCOPE`로 알린다.
+
+한계:
+
+- `tsk dispatch`, 보드에서의 시작, `--after` 자동 시작은 검사를 거치지 않는다.
+- 파일 수정 자체를 막는 잠금이 아니다. worker 지시와 사후 검사에 의존한다.
+- squash 병합한 뒤 base에서 같은 파일이 또 바뀌면 미병합으로 판단한다. 브랜치를 지우면 풀린다.
+- 파일이 달라도 의미상 충돌(함수 이름 변경 등)은 잡지 못한다.
+
+## 교훈 반영
+
+1. 작업 중에 `orch lesson`으로 `~/.config/herdr-tsk-orch/lessons.md`에 남긴다.
+2. 일반화할 수 있는 것만 골라 층을 정해 고친다.
+   - 공통 규칙: `skills/orchestrate/SKILL.md`
+   - worker 지시: `templates/worker-prompt.txt` (`orch init`을 다시 실행해야 반영)
+   - 도구별 권한: `adapters/`, `bin/orch`
+3. `python3 -m unittest discover -s tests` → `scripts/check-public.sh` → `CHANGELOG.md` → 커밋.
+
+## 안전
+
+- **권한 목록은 격리 장치가 아니다.** Claude worker는 파일을 고치고 검사 명령으로 실행할 수 있어
+  임의 코드 실행이 가능하다. 신뢰하는 저장소에서만 쓴다.
+- Codex에는 명령 단위 차단 목록이 없다. 자세한 것은 `adapters/codex/README.md`.
+- 병합, push, `done`, 삭제는 사용자가 한다.
+- 이 저장소는 공개용이다. 회사 코드, 이름, 내부 경로, 토큰을 넣지 않는다. 회사 전용 내용은 내부 fork에 둔다.
+- 회사에서 쓰기 전에 에이전트 자동 실행과 외부 저장소 사용이 정책에 맞는지 확인한다.
+
+## 검증 상태
+
+[docs/verification.md](docs/verification.md)

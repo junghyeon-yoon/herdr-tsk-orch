@@ -1,0 +1,68 @@
+id = "herdr-tsk-orch"
+name = "herdr-tsk-orch"
+version = "0.5.0"
+description = "Run Claude Code and Codex agents as masters, workers and reviewers with tsk."
+min_herdr_version = "0.9.5"
+platforms = ["macos", "linux"]
+
+# Every action opens a popup, because action output would otherwise only reach the plugin log.
+
+[[actions]]
+id = "status"
+title = "Orchestration status"
+command = ["python3", "bin/orch", "popup", "status"]
+
+[[actions]]
+id = "master"
+title = "Open project master"
+command = ["python3", "bin/orch", "popup", "master"]
+
+[[actions]]
+id = "chief"
+title = "Open chief master"
+command = ["python3", "bin/orch", "popup", "chief"]
+
+[[actions]]
+id = "init"
+title = "Initialise this project"
+command = ["python3", "bin/orch", "popup", "init"]
+
+[[actions]]
+id = "setup"
+title = "Install tools and settings"
+command = ["python3", "bin/orch", "popup", "setup"]
+
+[[actions]]
+id = "doctor"
+title = "Check installation"
+command = ["python3", "bin/orch", "popup", "doctor"]
+
+[[panes]]
+id = "status"
+title = "orch status"
+command = ["python3", "bin/orch", "ui", "status"]
+
+[[panes]]
+id = "master"
+title = "orch master"
+command = ["python3", "bin/orch", "ui", "master"]
+
+[[panes]]
+id = "chief"
+title = "orch chief"
+command = ["python3", "bin/orch", "ui", "chief"]
+
+[[panes]]
+id = "init"
+title = "orch init"
+command = ["python3", "bin/orch", "ui", "init"]
+
+[[panes]]
+id = "setup"
+title = "orch setup"
+command = ["python3", "bin/orch", "ui", "setup"]
+
+[[panes]]
+id = "doctor"
+title = "orch doctor"
+command = ["python3", "bin/orch", "ui", "doctor"]
