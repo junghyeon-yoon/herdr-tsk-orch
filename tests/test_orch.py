@@ -151,6 +151,12 @@ class OrchTest(unittest.TestCase):
         self.assertIn("orch handback T{number} blocked", text)
         self.assertIn("Never run `tsk status` yourself", text)
 
+    def test_prompts_run_check_command_unsplit(self):
+        self.init()
+        self.assertIn("run that one in a single call, unsplit, as written", self.config.read_text())
+        reviewer = (REPO / "templates" / "reviewer-prompt.txt").read_text()
+        self.assertIn("which you run in one call as written", reviewer)
+
 
 class HandbackTest(unittest.TestCase):
     """orch handback against a fake tsk that only records its arguments."""
