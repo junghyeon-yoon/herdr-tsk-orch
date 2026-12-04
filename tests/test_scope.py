@@ -187,6 +187,19 @@ class DispatchTest(unittest.TestCase):
                                    self.task(2, "open", "extra.py"))
                 self.assertRefused(result, f"T1 ({status}", "extra.py")
 
+    def test_archived_undeclared_running_status_holds_only_its_work_in_git(self):
+        works = {"uncommitted": self.worked("t1", "extra.py", commit=False),
+                 "unmerged": self.worked("t3", "other.py")}
+        changed = {"uncommitted": "extra.py", "unmerged": "other.py"}
+        for status in ("started", "blocked"):
+            for kind, work in works.items():
+                with self.subTest(status=status, work=kind):
+                    old = self.archived(1, status, dispatch=work)
+                    result = self.orch("dispatch", 2, old, self.task(2, "open", changed[kind]))
+                    self.assertRefused(result, f"T1 ({status}", changed[kind])
+                    self.assertDispatched(self.orch("dispatch", 2, old, self.task(2, "open", "b.py")))
+                    Path(self.env["FAKE_LOG"]).unlink()
+
     def test_check_reports_an_archived_ticket_that_still_holds(self):
         one = self.task(1, "review", "a.py", self.worked("t1", "a.py"))
         two = self.archived(2, "review", "a.py", self.worked("t2", "a.py"))
