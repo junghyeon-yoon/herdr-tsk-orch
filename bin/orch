@@ -585,6 +585,60 @@ def cmd_review(argv):
     print(out("herdr", "agent", "prompt", name, prompt.strip(), "--wait", "--timeout", "400000"))
 
 
+# --------------------------------------------------------------- handback ----
+
+# Claude Code's Bash rules match `*` across spaces and quoted text, so a deny
+# rule on `tsk status * done*` also refused a review whose --check sentence
+# contained "done". Workers are denied `tsk status` and hand back through here.
+HANDBACK = {
+    "review": ({"--done", "--next", "--on"}, {"--check"}),
+    "blocked": ({"--why", "--needs", "--on"}, {"--option"}),
+}
+
+
+def handback_args(argv):
+    """Validate a worker hand-back and return the `tsk status` argv, or raise ValueError."""
+    if len(argv) < 2:
+        raise ValueError("needs a task and a status")
+    task, status, rest = argv[0], argv[1], argv[2:]
+    digits = task[1:] if task[:1] in ("T", "t") else task
+    if not digits.isdigit():
+        raise ValueError(f"not a task number: {task}")
+    if status not in HANDBACK:
+        raise ValueError(f"status must be review or blocked, not {status}")
+    single, repeated = HANDBACK[status]
+    args, seen, i = [], set(), 0
+    while i < len(rest):
+        flag, value = rest[i], None
+        if flag.startswith("--") and "=" in flag:
+            flag, value = flag.split("=", 1)
+        if flag not in single | repeated:
+            raise ValueError(f"{flag} is not allowed with {status}")
+        if value is None:
+            if i + 1 >= len(rest):
+                raise ValueError(f"{flag} needs a value")
+            i += 1
+            value = rest[i]
+        if flag in single:
+            if flag in seen:
+                raise ValueError(f"{flag} given twice")
+            seen.add(flag)
+        # --flag=value keeps a value that starts with `-` from reading as a flag.
+        args.append(f"{flag}={value}")
+        i += 1
+    return ["tsk", "status", f"T{int(digits)}", status, *args]
+
+
+def cmd_handback(argv):
+    """orch handback T1 <review|blocked> [--done|--next|--why|--needs|--on <value>] [--check|--option <value>]..."""
+    try:
+        command = handback_args(argv)
+    except ValueError as error:
+        die(f"refused: {error}\nusage: {cmd_handback.__doc__}")
+    sys.stdout.flush()
+    sys.exit(subprocess.run(command).returncode)
+
+
 # ------------------------------------------------------- lesson / doctor ----
 
 def cmd_lesson(argv):
@@ -616,7 +670,7 @@ def cmd_doctor(argv):
 
 COMMANDS = {"setup": cmd_setup, "init": cmd_init, "agent": cmd_agent, "dispatch": cmd_dispatch,
             "check": cmd_check, "master": cmd_master, "status": cmd_status, "send": cmd_send, "chief": cmd_chief, "keys": cmd_keys,
-            "popup": cmd_popup, "ui": cmd_ui, "watch": cmd_watch, "review": cmd_review, "lesson": cmd_lesson, "doctor": cmd_doctor}
+            "popup": cmd_popup, "ui": cmd_ui, "watch": cmd_watch, "review": cmd_review, "handback": cmd_handback, "lesson": cmd_lesson, "doctor": cmd_doctor}
 
 
 def main(argv):

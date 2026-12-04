@@ -7,7 +7,15 @@ import tempfile
 import unittest
 from pathlib import Path
 
-ORCH = Path(__file__).resolve().parent.parent / "bin" / "orch"
+REPO = Path(__file__).resolve().parent.parent
+ORCH = REPO / "bin" / "orch"
+
+# Records each call as one JSON line, so a test can see exactly what reached tsk.
+FAKE_TSK = """#!/usr/bin/env python3
+import json, os, sys
+with open(os.environ["FAKE_LOG"], "a") as log:
+    log.write(json.dumps(sys.argv[1:]) + "\\n")
+"""
 
 
 class OrchTest(unittest.TestCase):
@@ -43,6 +51,10 @@ class OrchTest(unittest.TestCase):
     def argv(self, role, tool, tier):
         return json.loads(self.orch("agent", role, tool, tier, "--print", "do it",
                                     cwd=self.worktree).stdout)
+
+    def settings(self, role, tool, tier):
+        argv = self.argv(role, tool, tier)
+        return argv[argv.index("--settings") + 1]
 
     def test_setup_is_idempotent_and_keeps_existing_profiles(self):
         self.config.parent.mkdir()
@@ -114,6 +126,90 @@ class OrchTest(unittest.TestCase):
                            cwd=self.worktree, ok=False)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("not initialised", result.stderr)
+
+    def test_claude_worker_hands_back_only_through_orch(self):
+        self.init()
+        permissions = json.loads(self.settings("worker", "claude", "small"))["permissions"]
+        self.assertIn("Bash(orch handback:*)", permissions["allow"])
+        self.assertIn("Bash(tsk status:*)", permissions["deny"])
+        self.assertFalse([r for r in permissions["allow"] if r.startswith("Bash(tsk status")])
+        self.assertEqual([r for r in permissions["deny"] if r.startswith("Bash(tsk status")],
+                         ["Bash(tsk status:*)"])
+
+    def test_claude_reviewer_settings_are_unchanged(self):
+        self.init()
+        settings = json.loads(self.settings("reviewer", "claude", "standard"))
+        expected = json.loads((REPO / "adapters" / "claude" / "reviewer.json").read_text())
+        expected["permissions"]["allow"].append("Bash(make check:*)")
+        self.assertEqual(settings, expected)
+        self.assertNotIn("orch handback", json.dumps(settings))
+
+    def test_worker_prompt_names_orch_handback(self):
+        self.init()
+        text = self.config.read_text()
+        self.assertIn("orch handback T{number} review", text)
+        self.assertIn("orch handback T{number} blocked", text)
+        self.assertIn("Never run `tsk status` yourself", text)
+
+
+class HandbackTest(unittest.TestCase):
+    """orch handback against a fake tsk that only records its arguments."""
+
+    def setUp(self):
+        self.home = Path(tempfile.mkdtemp()).resolve()
+        self.addCleanup(shutil.rmtree, self.home)
+        bin_dir = self.home / "bin"
+        bin_dir.mkdir()
+        (bin_dir / "tsk").write_text(FAKE_TSK)
+        (bin_dir / "tsk").chmod(0o755)
+        self.log = self.home / "log"
+        self.env = dict(os.environ, HOME=str(self.home), FAKE_LOG=str(self.log),
+                        PATH=f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
+
+    def handback(self, *args):
+        return subprocess.run([sys.executable, str(ORCH), "handback", *args], cwd=self.home,
+                              env=self.env, text=True, capture_output=True)
+
+    def calls(self):
+        if not self.log.exists():
+            return []
+        return [json.loads(line) for line in self.log.read_text().splitlines()]
+
+    def test_review_with_started_and_done_in_sentences(self):
+        result = self.handback("T14", "review", "--on", "coordinator",
+                               "--done", "보관된 started/blocked ticket 처리",
+                               "--check", "the ticket was started", "--check", "work is done",
+                               "--next", "-다음 단계")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.calls(), [[
+            "status", "T14", "review", "--on=coordinator",
+            "--done=보관된 started/blocked ticket 처리",
+            "--check=the ticket was started", "--check=work is done", "--next=-다음 단계"]])
+
+    def test_blocked_with_options(self):
+        result = self.handback("15", "blocked", "--on=coordinator", "--why", "done 이후 started?",
+                               "--needs", "결정", "--option", "A: done", "--option", "-B")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.calls(), [[
+            "status", "T15", "blocked", "--on=coordinator", "--why=done 이후 started?",
+            "--needs=결정", "--option=A: done", "--option=-B"]])
+
+    def test_other_statuses_and_flags_never_reach_tsk(self):
+        refused = [
+            ("T1", "done"), ("T1", "started"), ("T1", "start"), ("T1", "open"), ("T1", "ready"),
+            ("T1", "review", "--state-dir", "/x"), ("T1", "review", "--clean"),
+            ("T1", "review", "--merge"), ("T1", "review", "--again"), ("T1", "review", "--force"),
+            ("T1", "review", "--why", "x"), ("T1", "blocked", "--check", "x"),
+            ("T1", "review", "-n", "x"), ("T1", "review", "--done"),
+            ("T1", "review", "--done", "a", "--done", "b"), ("x1", "review"), ("--force", "review"),
+            ("T1",),
+        ]
+        for args in refused:
+            with self.subTest(args=args):
+                result = self.handback(*args)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("refused", result.stderr)
+        self.assertEqual(self.calls(), [])
 
 
 if __name__ == "__main__":

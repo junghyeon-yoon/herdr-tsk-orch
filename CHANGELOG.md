@@ -2,6 +2,11 @@
 
 ## 미출시
 
+- 변경: Claude worker는 `review`, `blocked`를 `orch handback T<n> <review|blocked> …`으로 전달한다. `tsk status`는 worker에게 모두 거부된다.
+  - 원인: Bash 권한 규칙의 `*`가 따옴표 안 문장까지 일치해, `tsk status * done*` deny가 `--check "work is done"` 같은 정상 `review`를 막았다. `start`(`started`의 별칭)는 막지 못했다.
+  - `orch handback`은 상태와 flag를 검사하고, 그 밖의 상태와 flag(`--state-dir`, `--clean`, `--merge`, `--again`, `--force` 등)는 `tsk`를 부르지 않고 거부한다.
+  - 반영하려면 설치된 plugin(또는 `orch setup`)을 갱신하고 프로젝트마다 `orch init`을 다시 실행한다. 한쪽만 반영되면 worker가 막힌다.
+
 - 수정: `orch status`가 보관(archived) ticket을 ticket 수, `NEEDS USER`, 패널 대기 표시에 넣던 문제.
 - 수정: 보관 ticket이 `review` 같은 이전 status 때문에 파일을 계속 점유하던 문제. 이제 커밋 전 변경이나 base에 없는 커밋이 있을 때만 점유한다.
 

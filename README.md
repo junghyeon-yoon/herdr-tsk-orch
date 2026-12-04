@@ -78,6 +78,7 @@ herdr에서 프로젝트 폴더로 이동해 에이전트를 실행하고 요청
 | `orch check T1` | 선언 밖 수정과 겹침 확인 |
 | `orch watch T1 T2` | 보고 또는 승인 대기까지 감시 |
 | `orch review T1` | 읽기 전용 reviewer 실행 |
+| `orch handback T1 review\|blocked …` | worker의 `review`, `blocked` 전달 (아래 [worker의 전달](#worker의-전달)) |
 | `orch lesson "상황" "문제" "제안"` | 교훈 기록 (이 컴퓨터에만) |
 | `orch doctor` | 설치 상태 확인 |
 
@@ -121,6 +122,29 @@ ticket마다 worktree가 따로라 서로 덮어쓰지는 않지만, 병합할 �
 - 파일 수정 자체를 막는 잠금이 아니다. worker 지시와 사후 검사에 의존한다.
 - squash 병합한 뒤 base에서 같은 파일이 또 바뀌면 미병합으로 판단한다. 브랜치를 지우면 풀린다.
 - 파일이 달라도 의미상 충돌(함수 이름 변경 등)은 잡지 못한다.
+
+## worker의 전달
+
+Claude worker는 `tsk status`를 직접 쓸 수 없고 `orch handback`으로 `review`, `blocked`만 전달한다.
+
+```sh
+orch handback T12 review --on coordinator --done "…" --check "…" --check "…" --next "…"
+orch handback T12 blocked --on coordinator --why "…" --needs "…" --option "…"
+```
+
+- 원인: Claude Code의 Bash 권한 규칙에서 `*`는 공백과 따옴표 안 문장까지 일치하고, deny가 allow보다 먼저다.
+  그래서 `tsk status * done*` 같은 deny가 `--check "work is done"`처럼 문장에 단어가 든 정상 `review`도 막았다.
+  끝을 고정한 glob(`* done`)도 같은 문장을 막는다. 또 `start`(`started`의 별칭)는 막지 못했다.
+- `orch handback`은 상태(`review`, `blocked`)와 flag(`review`: `--done --next --on --check`,
+  `blocked`: `--why --needs --on --option`)를 검사한 뒤 shell 없이 `tsk status`를 부른다.
+  값은 `--flag=value`로 넘겨 `-`로 시작하는 값도 그대로 전달한다. 그 밖의 상태와 flag
+  (`--state-dir`, `--clean`, `--merge`, `--again`, `--force` 등)는 거부하고 `tsk`를 부르지 않는다.
+- worker 권한: allow `Bash(orch handback:*)`, deny `Bash(tsk status:*)`. 문장에 어떤 단어가 있어도 되고,
+  직접 `tsk status`는 `open`, `ready`, `start`를 포함해 모두 거부된다. reviewer와 master 설정은 그대로다.
+- 한계: 절대 경로나 `env`로 부른 `tsk status`는 deny에 걸리지만 `sh -c '…'`처럼 감싼 호출은 벗어난다.
+  지금은 확인 대화상자가 뜨지만, 묻지 않는 모드에서는 그대로 실행될 수 있다.
+- 적용: worker 지시문은 프로젝트마다 `orch init`을 다시 실행해야 반영되고, 권한은 설치된 `orch`(plugin)를
+  갱신해야 반영된다. 한쪽만 반영되면 worker가 전달하지 못하고 막히므로 둘을 함께 적용한다.
 
 ## 교훈 반영
 

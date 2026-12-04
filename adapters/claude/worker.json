@@ -5,9 +5,9 @@
       "Bash(tsk help:*)",
       "Bash(tsk list:*)",
       "Bash(tsk add:*)",
-      "Bash(tsk status:*)",
       "Bash(tsk steps:*)",
       "Bash(tsk reply:*)",
+      "Bash(orch handback:*)",
       "Bash(git status:*)",
       "Bash(git diff:*)",
       "Bash(git log:*)",
@@ -19,8 +19,7 @@
       "Bash(tsk dispatch:*)",
       "Bash(tsk clean:*)",
       "Bash(tsk trash:*)",
-      "Bash(tsk status * done*)",
-      "Bash(tsk status * started*)"
+      "Bash(tsk status:*)"
     ]
   }
 }
