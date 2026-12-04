@@ -1,5 +1,10 @@
 # 변경 기록
 
+## 미출시
+
+- 수정: `orch status`가 보관(archived) ticket을 ticket 수, `NEEDS USER`, 패널 대기 표시에 넣던 문제.
+- 수정: 보관 ticket이 `review` 같은 이전 status 때문에 파일을 계속 점유하던 문제. 이제 커밋 전 변경이나 base에 없는 커밋이 있을 때만 점유한다.
+
 ## 0.5.0
 
 - 이름을 `herdr-tsk-orch`로 바꾸고 herdr plugin으로 만들었다. action 6개와 단축키 3개, `orch chief`, `orch keys` 추가.

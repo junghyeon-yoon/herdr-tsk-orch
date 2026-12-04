@@ -74,7 +74,10 @@ def report(project, projects, live):
     state = f"{master['agent_status']} ({master['pane_id']})" if master else "not running"
     lines = [f"== {Path(project).name}  {project}", f"   {name}: {state}"]
     counts, attention = {}, []
+    archived = scope.archived_numbers(project)
     for number in scope.project_numbers(project):
+        if number in archived:
+            continue
         info = scope.task(number)
         status = info["status"]
         counts[status] = counts.get(status, 0) + 1

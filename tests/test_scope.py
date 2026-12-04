@@ -19,11 +19,14 @@ args = sys.argv[1:]
 if args[0] == "dispatch":
     open(os.environ["FAKE_LOG"], "a").write(args[1] + "\\n")
 elif args[1].isdigit():
-    print(json.dumps([t for t in tasks if t["number"] == int(args[1])]))
+    # Like real tsk, a single ticket does not say whether it is archived.
+    print(json.dumps([{k: v for k, v in t.items() if k != "archived"}
+                      for t in tasks if t["number"] == int(args[1])]))
+elif "--archived" in args:
+    print(json.dumps([t for t in tasks if t.get("archived")]))
 else:
     done = "--done" in args
-    archived = "--archived" in args
-    print(json.dumps([t for t in tasks if not archived and (t["status"] == "done") == done]))
+    print(json.dumps([t for t in tasks if not t.get("archived") and (t["status"] == "done") == done]))
 """
 
 
@@ -145,6 +148,51 @@ class DispatchTest(unittest.TestCase):
         self.git("commit", "-qm", "squashed")
         self.assertDispatched(self.orch("dispatch", 2, self.task(1, "done", "a.py", work),
                                         self.task(2, "open", "a.py")))
+
+    def archived(self, *args, **kwargs):
+        return dict(self.task(*args, **kwargs), archived="archived")
+
+    def cleaned(self, branch, name):
+        """A dispatched ticket whose worktree and branch were removed."""
+        work = self.worked(branch, name)
+        self.git("worktree", "remove", "--force", work["worktree"])
+        self.git("branch", "-qD", branch)
+        return work
+
+    def test_archived_without_branch_or_worktree_holds_nothing(self):
+        for number, status in enumerate(("open", "ready", "started", "blocked", "review", "done"), 3):
+            with self.subTest(status=status):
+                work = self.cleaned(f"t{number}", "a.py")
+                self.assertDispatched(self.orch("dispatch", 2, self.archived(number, status, "a.py", work),
+                                                self.task(2, "open", "a.py")))
+                Path(self.env["FAKE_LOG"]).unlink()
+
+    def test_archived_never_dispatched_or_undeclared_holds_nothing(self):
+        self.assertDispatched(self.orch("dispatch", 2, self.archived(1, "review", "a.py"),
+                                        self.archived(3, "started"), self.task(2, "open", "a.py")))
+
+    def test_archived_with_unmerged_commit_still_holds_until_merged(self):
+        work = self.worked("t1", "extra.py")
+        self.git("worktree", "remove", work["worktree"])
+        tasks = (self.archived(1, "review", "a.py", work), self.task(2, "open", "extra.py"))
+        self.assertRefused(self.orch("dispatch", 2, *tasks), "T1 (review", "extra.py")
+        self.git("merge", "-q", "--no-ff", "-m", "merge", "t1")
+        self.assertDispatched(self.orch("dispatch", 2, *tasks))
+
+    def test_archived_with_uncommitted_change_still_holds(self):
+        work = self.worked("t1", "extra.py", commit=False)
+        for status in ("open", "started"):
+            with self.subTest(status=status):
+                result = self.orch("dispatch", 2, self.archived(1, status, "a.py", work),
+                                   self.task(2, "open", "extra.py"))
+                self.assertRefused(result, f"T1 ({status}", "extra.py")
+
+    def test_check_reports_an_archived_ticket_that_still_holds(self):
+        one = self.task(1, "review", "a.py", self.worked("t1", "a.py"))
+        two = self.archived(2, "review", "a.py", self.worked("t2", "a.py"))
+        result = self.orch("check", 1, one, two)
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn("T2 (review, not merged) also holds: a.py", result.stdout)
 
     def test_check_reports_undeclared_changes_and_overlap(self):
         one = self.task(1, "review", "b.py", self.worked("t1", "a.py"))

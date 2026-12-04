@@ -36,6 +36,7 @@ class ReportTest(unittest.TestCase):
         live = [{"name": "master-app", "agent_status": "idle", "pane_id": "w0:p1"},
                 {"workspace_id": "w1", "agent_status": "blocked", "pane_id": "w1:p1"}]
         with mock.patch.object(fleet.scope, "project_numbers", return_value=[1, 2, 3]), \
+                mock.patch.object(fleet.scope, "archived_numbers", return_value=set()), \
                 mock.patch.object(fleet.scope, "task", side_effect=tasks.get):
             text = "\n".join(fleet.report("/a/app", ["/a/app"], live))
         self.assertIn("master-app: idle", text)
@@ -43,6 +44,27 @@ class ReportTest(unittest.TestCase):
         self.assertIn("T1 review: mine", text)
         self.assertNotIn("theirs", text)
         self.assertIn("T3 pane w1:p1", text)
+
+    def test_leaves_out_archived_tickets(self):
+        tasks = {
+            1: {"status": "open", "title": "kept"},
+            2: {"status": "review", "title": "old review"},
+            3: {"status": "started", "title": "old run", "dispatch": {"herdr_workspace_id": "w1"}},
+        }
+        live = [{"workspace_id": "w1", "agent_status": "blocked", "pane_id": "w1:p1"}]
+
+        def tsk(*cmd):
+            # Like real tsk: only the lists tell which tickets are archived.
+            if cmd[2].isdigit():
+                return [tasks[int(cmd[2])]]
+            numbers = [2, 3] if "--archived" in cmd else [] if "--done" in cmd else [1]
+            return [{"number": n, "project": "/a/app"} for n in numbers]
+
+        with mock.patch.object(fleet.scope, "run_json", side_effect=tsk):
+            text = "\n".join(fleet.report("/a/app", ["/a/app"], live))
+        self.assertIn("tickets: open 1", text)
+        self.assertNotIn("review", text)
+        self.assertNotIn("NEEDS USER", text)
 
 
 if __name__ == "__main__":

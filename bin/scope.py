@@ -96,15 +96,21 @@ def touched(repo, task):
     return sorted(set(committed(repo, dispatch)) | set(uncommitted(dispatch)))
 
 
-def holds(repo, task):
-    """Return the paths this ticket holds, or [] when it holds nothing."""
+def holds(repo, task, archived=False):
+    """Return the paths this ticket holds, or [] when it holds nothing.
+
+    `archived` comes from the caller: a single ticket from tsk does not say it.
+    An archived ticket keeps its old status, so only its work in git counts.
+    """
     dispatch = task.get("dispatch")
     status = task["status"]
-    if status not in ACTIVE and not (uncommitted(dispatch) or unmerged(repo, dispatch)):
+    running = not archived and status in ("started", "blocked")
+    active = not archived and status in ACTIVE
+    if not active and not (uncommitted(dispatch) or unmerged(repo, dispatch)):
         return []
     plan = declared(task.get("notes"))
     # While the work is running, an undeclared ticket may still touch anything.
-    if plan is None and status in ("started", "blocked"):
+    if plan is None and running:
         raise ScopeError(f"T{task['number']} is {status} without a 'Files:' (or '수정 파일:') line: cannot tell what it will change")
     return sorted(set(plan or []) | set(touched(repo, task)))
 
@@ -118,23 +124,29 @@ def task(number):
     return data[0] if isinstance(data, list) else data
 
 
+def listed(repo, *flags):
+    return {row["number"] for row in run_json("tsk", "list", "--all", *flags, "--json")
+            if row.get("project") and os.path.realpath(row["project"]) == os.path.realpath(repo)}
+
+
+def archived_numbers(repo):
+    return listed(repo, "--archived")
+
+
 def project_numbers(repo):
-    numbers = set()
-    for flags in ([], ["--done"], ["--archived"]):
-        for row in run_json("tsk", "list", "--all", *flags, "--json"):
-            if row.get("project") and os.path.realpath(row["project"]) == os.path.realpath(repo):
-                numbers.add(row["number"])
-    return sorted(numbers)
+    """Every ticket of the project, archived ones included."""
+    return sorted(listed(repo) | listed(repo, "--done") | archived_numbers(repo))
 
 
 def conflicts(repo, number, paths):
     """List (ticket, status, shared paths) for other tickets that hold any of paths."""
     found = []
+    archived = archived_numbers(repo)
     for other in project_numbers(repo):
         if other == number:
             continue
         info = task(other)
-        shared = overlap(paths, holds(repo, info))
+        shared = overlap(paths, holds(repo, info, other in archived))
         if shared:
             found.append((other, info["status"], shared))
     return found

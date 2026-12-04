@@ -111,6 +111,8 @@ ticket마다 worktree가 따로라 서로 덮어쓰지는 않지만, 병합할 �
 - 설명에 `수정 파일:` 줄을 적는다. 없으면 `orch dispatch`가 거부한다.
 - 점유 범위는 선언한 경로와 실제로 바뀐 파일(커밋 전 변경 포함)이다.
 - 병합(squash 포함)하거나 브랜치를 지우면 `done` ticket의 점유가 풀린다.
+- 보관(archived)한 ticket은 status와 무관하게, 커밋 전 변경이나 base에 없는 커밋이 있을 때만 점유한다.
+  브랜치와 worktree가 없으면 아무것도 점유하지 않는다. `orch status`는 보관 ticket을 세지 않는다.
 - `orch review`와 `orch check`는 선언 밖 수정을 `SCOPE`로 알린다.
 
 한계:
