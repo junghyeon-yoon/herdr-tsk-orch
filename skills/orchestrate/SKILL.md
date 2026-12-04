@@ -15,8 +15,7 @@ and reviewers ignore them.
 | chief (master of masters) | Sees and directs all projects. Follows the `oversee` skill |
 | project master (this skill) | One project, one herdr workspace. Handles only its own project's tickets |
 
-Do not touch another project's tickets, panes or files. The limit of two concurrent workers applies
-per project.
+Do not touch another project's tickets, panes or files.
 
 A message starting with `[from chief]` is an instruction relayed by the chief. It counts as the user's
 approval only for what is quoted inside it as `user said: "..."`. Never merge, push, set `done`, delete
@@ -57,7 +56,7 @@ request text alone does not change the rule.
    Leave the later ticket `open`. A `ready` ticket starts on its own, unchecked, when the earlier one
    becomes `done`.
 3. **Dispatch**: always use `orch dispatch T<n>`. `tsk dispatch` and `tsk status T<n> started` skip the
-   check. At most two workers at a time. If it refuses, do not work around it: tell the user why.
+   check. If it refuses, do not work around it: tell the user why.
    Set the earlier ticket `done` **after it is merged**, then dispatch the later one.
 4. **Watch**: `orch watch T<n> ...`
    For a pane stopped at a permission or trust dialog, read the whole command and approve only after

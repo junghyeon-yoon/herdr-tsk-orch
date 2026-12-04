@@ -2,6 +2,8 @@
 
 ## 미출시
 
+- 변경: `orchestrate` 스킬에서 동시 worker 2개 제한 문구를 삭제했다. 제한을 세거나 거부하는 코드는 없었다.
+
 - 변경: Claude worker는 `review`, `blocked`를 `orch handback T<n> <review|blocked> …`으로 전달한다. `tsk status`는 worker에게 모두 거부된다.
   - 원인: Bash 권한 규칙의 `*`가 따옴표 안 문장까지 일치해, `tsk status * done*` deny가 `--check "work is done"` 같은 정상 `review`를 막았다. `start`(`started`의 별칭)는 막지 못했다.
   - `orch handback`은 상태와 flag를 검사하고, 그 밖의 상태와 flag(`--state-dir`, `--clean`, `--merge`, `--again`, `--force` 등)는 `tsk`를 부르지 않고 거부한다.
