@@ -1,5 +1,6 @@
 import importlib.machinery
 import importlib.util
+import json
 import subprocess
 import sys
 import unittest
@@ -33,6 +34,28 @@ class StartAgentTest(unittest.TestCase):
     def test_other_errors_are_not_retried(self):
         with self.assertRaisesRegex(RuntimeError, "agent_not_ready"):
             self.start(result(1, "agent_not_ready"), result(0))
+
+
+class MasterArgsTest(unittest.TestCase):
+    """Masters and the chief: auto mode, with push, merge and `done` left to ask."""
+    ENV = {"models": {"claude": {"standard": "m"}, "codex": {"standard": "c"}}}
+
+    def test_claude_master_runs_in_auto_and_asks_before_reserved_actions(self):
+        argv = orch.master_args(self.ENV, "claude", "standard", "/p")
+        self.assertEqual(argv[argv.index("--permission-mode") + 1], "auto")
+        permissions = json.loads(argv[argv.index("--settings") + 1])["permissions"]
+        for rule in ("Bash(git push:*)", "Bash(git merge:*)", "Bash(gh pr merge:*)",
+                     "Bash(tsk status * done*)"):
+            self.assertIn(rule, permissions["ask"])
+        self.assertNotIn("deny", permissions)
+        self.assertIn("Bash(orch notify:*)", permissions["allow"])
+
+    def test_codex_master_trusts_only_the_given_project(self):
+        argv = orch.master_args(self.ENV, "codex", "standard", "/p")
+        self.assertIn('projects={"/p"={trust_level="trusted"}}', argv)
+        self.assertIn('approvals_reviewer="auto_review"', argv)
+        argv = orch.master_args(self.ENV, "codex", "standard")
+        self.assertFalse([a for a in argv if a.startswith("projects=")])
 
 
 if __name__ == "__main__":

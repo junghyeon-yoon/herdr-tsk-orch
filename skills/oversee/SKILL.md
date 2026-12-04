@@ -43,5 +43,7 @@ A message starting with `[from master <project>]` says that something in that pr
 ## Do not
 
 - Create or dispatch a project's tickets, or edit its code, yourself. Leave that to its master.
-- Answer a master's or worker's approval dialog without asking the user.
-- Merge, push, set `done`, delete or change permissions: the user does these.
+- Answer a master's or worker's approval dialog without asking the user, including with
+  `herdr pane send-keys`.
+- Merge, push, set `done`, delete or change permissions: the user does these. This session runs in
+  auto mode, so most commands run without a dialog; do not take that as permission for these.

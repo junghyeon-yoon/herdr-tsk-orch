@@ -144,6 +144,66 @@ class OrchTest(unittest.TestCase):
         self.assertEqual(settings, expected)
         self.assertNotIn("orch handback", json.dumps(settings))
 
+    def test_claude_worker_runs_in_auto_and_reviewer_stays_read_only(self):
+        self.init()
+        worker = self.argv("worker", "claude", "small")
+        self.assertEqual(worker[worker.index("--permission-mode") + 1], "auto")
+        reviewer = self.argv("reviewer", "claude", "standard")
+        self.assertEqual(reviewer[reviewer.index("--permission-mode") + 1], "dontAsk")
+
+    def test_claude_worker_is_denied_push_merge_and_notify(self):
+        self.init()
+        deny = json.loads(self.settings("worker", "claude", "small"))["permissions"]["deny"]
+        for rule in ("Bash(git push:*)", "Bash(git merge:*)", "Bash(gh pr merge:*)",
+                     "Bash(gh pr create:*)", "Bash(orch notify:*)", "Bash(orch dispatch:*)"):
+            self.assertIn(rule, deny)
+
+    def test_compound_check_command_is_allowed_whole_and_by_part(self):
+        self.orch("setup")
+        self.orch("init", str(self.repo), "--test", "make lint && sh check.sh")
+        allow = json.loads(self.settings("worker", "claude", "small"))["permissions"]["allow"]
+        for rule in ("Bash(make lint && sh check.sh:*)", "Bash(make lint:*)", "Bash(sh check.sh:*)"):
+            self.assertIn(rule, allow)
+
+    def test_codex_trusts_only_an_initialised_project(self):
+        self.init()
+        argv = self.argv("worker", "codex", "standard")
+        trust = next(a for a in argv if a.startswith("projects="))
+        self.assertIn(f'"{self.repo}"={{trust_level="trusted"}}', trust)
+        self.assertIn(f'"{self.worktree}"={{trust_level="trusted"}}', trust)
+        self.assertIn('approvals_reviewer="auto_review"', argv)
+        reviewer = self.argv("reviewer", "codex", "standard")
+        self.assertNotIn('approvals_reviewer="auto_review"', reviewer)
+        (self.home / ".config" / "herdr-tsk-orch" / "projects.json").write_text("{}")
+        argv = self.argv("worker", "codex", "standard")
+        self.assertFalse([a for a in argv if a.startswith("projects=")])
+
+    def test_init_trusts_the_project_root_in_claude_state(self):
+        state = self.home / ".claude.json"
+        other = {"/elsewhere": {"hasTrustDialogAccepted": False, "keep": 1}}
+        state.write_text(json.dumps({"numStartups": 3, "projects": dict(other)}))
+        state.chmod(0o600)
+        self.init()
+        data = json.loads(state.read_text())
+        self.assertEqual(data["numStartups"], 3)
+        self.assertEqual(data["projects"]["/elsewhere"], other["/elsewhere"])
+        self.assertIs(data["projects"][str(self.repo)]["hasTrustDialogAccepted"], True)
+        self.assertNotIn(str(self.worktree), data["projects"])
+        self.assertEqual(state.stat().st_mode & 0o777, 0o600)
+        self.assertEqual(sorted(p.name for p in self.home.iterdir() if p.name.startswith(".claude")),
+                         [".claude", ".claude.json"])
+
+    def test_init_without_claude_state_creates_none(self):
+        self.init()
+        self.assertFalse((self.home / ".claude.json").exists())
+
+    def test_print_changes_no_trust(self):
+        self.init()
+        state = self.home / ".claude.json"
+        state.write_text("{}")
+        self.argv("worker", "claude", "small")
+        self.assertEqual(state.read_text(), "{}")
+
     def test_worker_prompt_names_orch_handback(self):
         self.init()
         text = self.config.read_text()

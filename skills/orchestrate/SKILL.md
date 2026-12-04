@@ -80,8 +80,9 @@ request text alone does not change the rule.
    check. If it refuses, do not work around it: tell the user why.
    Set the earlier ticket `done` **after it is merged**, then dispatch the later one.
 4. **Watch**: `orch watch T<n> ...`
-   For a pane stopped at a permission or trust dialog, read the whole command and approve only after
-   asking the user.
+   Workers run in auto mode and the project's folder is trusted at launch, so a dialog is rare. For a
+   pane stopped at a permission or trust dialog, read the whole command and approve only after asking
+   the user. Never answer another session's dialog with `herdr pane send-keys` on your own.
 5. **Review**: run `orch review T<n>` on a ticket in `review`. A `SCOPE` line means a change outside the
    declared files or an overlap with another ticket: tell the user (check again with `orch check T<n>`).
    If the reply is `REVIEW CHANGES`, send it to the worker with `tsk reply T<n> "<instruction>" --send`
@@ -97,6 +98,11 @@ request text alone does not change the rule.
 ## Reserved for the user
 
 Merge, push, `done`, deletion and permission changes are the user's decision.
+
+This session runs in auto mode: most commands run without a dialog. `git push`, `git merge`,
+`gh pr merge` and `tsk status … done` still open a dialog. Run them only after the user said yes to
+that action in this session, and never reach the same effect another way (`git -C`, `sh -c`, a script,
+an alias): the rules catch only the plain forms.
 
 ## Choosing the assignee
 

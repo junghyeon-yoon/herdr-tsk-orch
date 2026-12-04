@@ -2,7 +2,7 @@
 
 ## Verified (macOS, herdr 0.9.5, tsk 0.14.1, Claude Code 2.1.332)
 
-- 33 unit tests: Python 3.14 and the macOS system 3.9
+- 33 unit tests: Python 3.14 and the macOS system 3.9 (62 as of the auto mode change)
 - `install.sh --tools claude`: running it twice gives the same result and keeps existing tsk profiles.
   Run on a machine that already had the tools.
 - New repository: `orch init` → two `tsk dispatch` → `orch watch` → `orch review` → hand over to the user.
@@ -49,8 +49,22 @@ fixed.
 Not verified: creating a workspace for a project that has none, two
 project masters at once, a Codex master, and handling of a master's trust dialog.
 
-A master runs with the user's default permission mode. `adapters/claude/master.json` only pre-allows read
-commands and blocks nothing else. If the user's default is auto mode, most commands run unprompted.
+## Auto mode and folder trust (unreleased)
+
+Verified by unit tests only (fake HOME): the Claude worker, master and chief launch with
+`--permission-mode auto` and the reviewer with `dontAsk`; worker deny and master ask rules; `orch init`
+sets only `projects.<repo root>.hasTrustDialogAccepted` in `~/.claude.json`, keeps every other value and
+the file mode, and creates no file when there is none; `--print` changes nothing; Codex gets the trust
+override only for an initialised project.
+
+Earlier manual checks (Claude Code 2.1.332, fake commands): deny and ask rules still apply in auto mode;
+`x push`, `env x push` and `/abs/x push` were caught by `Bash(x push:*)`; `x -C . push` and
+`sh -c 'x push'` ran without a prompt.
+
+Not verified: a real worker, master or chief started in auto mode through herdr (including whether the
+first start in auto mode shows a confirmation); that a new repo root trusted by `orch init` opens without
+the trust dialog; whether the split check-command allow rules count as "broad" and are dropped in auto
+mode; anything with Codex.
 
 ## herdr plugin (0.5.0)
 

@@ -6,6 +6,7 @@ Standard library only; works with Python 3.9+.
 import fcntl
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -94,6 +95,51 @@ def git_paths(cwd):
     return Path(git_dir), Path(common), Path(common).parent
 
 
+def project_root(cwd):
+    """The main checkout of cwd when it is an initialised project, else None."""
+    result = subprocess.run(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"],
+                            cwd=cwd, capture_output=True, text=True)
+    if result.returncode:
+        return None
+    root = str(Path(result.stdout.strip()).parent.resolve())
+    return root if root in read_json(PROJECTS_FILE, {}) else None
+
+
+def trust_claude(project):
+    """Accept Claude Code's folder trust for an initialised project root.
+
+    Claude Code stores trust per repository root in ~/.claude.json, and a
+    worktree or subdirectory uses its main checkout's root, so this one entry
+    covers them. Only that key is set; any other folder is left to the dialog.
+    """
+    state = HOME / ".claude.json"
+    if not project or not state.exists():
+        return  # Claude Code has not run here yet: it will ask once.
+    try:
+        data = json.loads(state.read_text())
+        entry = data.setdefault("projects", {}).setdefault(project, {})
+    except (ValueError, AttributeError) as error:
+        print(f"  warn: {state} not changed ({error}): answer the trust dialog once")
+        return
+    if entry.get("hasTrustDialogAccepted") is True:
+        return
+    entry["hasTrustDialogAccepted"] = True
+    # Write beside it and rename, so a running Claude Code never reads half a file.
+    temporary = state.with_name(f"{state.name}.orch-{os.getpid()}")
+    temporary.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n")
+    shutil.copymode(state, temporary)
+    os.replace(temporary, state)
+
+
+def codex_trust(*paths):
+    """A per-launch override that trusts these folders, written to no file.
+
+    It replaces the `projects` table for this session only, which reads just its own folder.
+    """
+    table = ",".join(f'{json.dumps(p)}={{trust_level="trusted"}}' for p in dict.fromkeys(paths))
+    return ["-c", f"projects={{{table}}}"]
+
+
 def project_settings(cwd):
     # Read from the machine, never from the worktree: a worker must not be able
     # to widen its own permissions by editing a file in its branch.
@@ -106,12 +152,26 @@ def project_settings(cwd):
 
 # ----------------------------------------------------------------- launch ----
 
+def check_rules(test):
+    """Allow the check command as written and each part of it.
+
+    Claude Code matches each part of a compound command (`a && b`) on its own.
+    """
+    parts = [test] + [p.strip() for p in re.split(r"&&|\|\||;", test)]
+    return [f"Bash({p}:*)" for p in dict.fromkeys(p for p in parts if p)]
+
+
+# A worker runs in auto mode: what no rule names is decided by Claude Code's
+# classifier instead of a dialog. Deny rules still hold (push, merge, `tsk status`).
+# The reviewer stays read-only: dontAsk refuses everything not allowed.
+CLAUDE_MODES = {"worker": "auto", "reviewer": "dontAsk"}
+
+
 def claude_args(role, model, cwd):
     settings = json.loads((REPO / "adapters" / "claude" / f"{role}.json").read_text())
     test = project_settings(cwd)["test"]
-    settings["permissions"]["allow"].append(f"Bash({test}:*)")
-    mode = "acceptEdits" if role == "worker" else "dontAsk"
-    return ["--model", model, "--permission-mode", mode, "--settings", json.dumps(settings)]
+    settings["permissions"]["allow"].extend(check_rules(test))
+    return ["--model", model, "--permission-mode", CLAUDE_MODES[role], "--settings", json.dumps(settings)]
 
 
 def codex_args(role, model, cwd):
@@ -125,15 +185,21 @@ def codex_args(role, model, cwd):
     # Worktrees live under TSK_DIR, so they must be closed again for every role.
     for protected in ("config.toml", "launchers", "worktrees"):
         rules[str(TSK_DIR / protected)] = "read"
+    git_dir, common, _ = git_paths(cwd)
+    here = str(Path(cwd).resolve())
+    # Only an initialised project is trusted; any other folder keeps Codex's own dialog.
+    root = project_root(cwd)
+    extra = codex_trust(root, here) if root else []
     if role == "worker":
-        git_dir, common, _ = git_paths(cwd)
-        rules[str(Path(cwd).resolve())] = "write"
+        rules[here] = "write"
         rules[str(git_dir)] = "write"
         for name in ("objects", "refs", "logs"):
             rules[str(common / name)] = "write"
         base, approval = ":workspace", "on-request"
+        # Requests to leave the sandbox go to Codex's reviewer, not to a dialog.
+        extra += ["-c", 'approvals_reviewer="auto_review"']
     else:
-        rules[str(Path(cwd).resolve())] = "read"
+        rules[here] = "read"
         base, approval = ":read-only", "never"
     table = ",".join(f"{json.dumps(k)}={json.dumps(v)}" for k, v in rules.items())
     return [
@@ -141,6 +207,7 @@ def codex_args(role, model, cwd):
         "-c", 'default_permissions="orch"',
         "-c", f"permissions.orch.extends={json.dumps(base)}",
         "-c", f"permissions.orch.filesystem={{{table}}}",
+        *extra,
         "-a", approval,
     ]
 
@@ -168,6 +235,8 @@ def cmd_agent(argv):
     if show:
         print(json.dumps(command, ensure_ascii=False))
         return
+    if tool == "claude":
+        trust_claude(project_root(os.getcwd()))  # claude_args already refused other folders
     # exec so that herdr detects the agent itself, not this wrapper.
     os.execvp(tool, command)
 
@@ -293,8 +362,11 @@ def cmd_chief(argv):
         print(f"chief is already running ({running['agent_status']}, pane {running['pane_id']})")
         return
     tool = option(argv, "--tool", env["default_tool"])
-    args = master_args(env, tool, option(argv, "--tier", "standard"))
     cwd = option(argv, "--cwd", os.getcwd())
+    # The chief's folder is trusted only when it is an initialised project.
+    root = project_root(cwd)
+    args = master_args(env, tool, option(argv, "--tier", "standard"), root)
+    trust_master(tool, root)
     target = option(argv, "--workspace", os.environ.get("HERDR_WORKSPACE_ID"))
     where = ["--workspace", target] if target else []
     pane = fleet.herdr("tab", "create", *where, "--cwd", cwd, "--label", "chief", "--no-focus")["root_pane"]["pane_id"]
@@ -358,6 +430,7 @@ def cmd_init(argv):
     projects = read_json(PROJECTS_FILE, {})
     projects[str(repo)] = {"test": test, "lang": lang}
     write_json(PROJECTS_FILE, projects)
+    trust_claude(str(repo))
 
     agents = repo / "AGENTS.md"
     section = (REPO / "templates" / "AGENTS.section.md").read_text()
@@ -436,15 +509,24 @@ def option(argv, flag, default):
     return argv[argv.index(flag) + 1] if flag in argv else default
 
 
-def master_args(env, tool, tier):
-    """A master runs with the user's own permissions; only read-only commands and `orch notify` are pre-allowed."""
+def master_args(env, tool, tier, project=None):
+    """A master or the chief runs in auto mode; push, merge and `done` still ask the user.
+
+    `project` is the initialised project root it opens in, trusted without a dialog.
+    """
     if tool not in TOOLS or tier not in TIERS:
         die(f"unknown tool or tier: {tool} {tier}")
     model = env["models"][tool][tier]
     if tool == "codex":
-        return ["-m", model]
+        trust = codex_trust(project) if project else []
+        return ["-m", model, *trust, "-c", 'approvals_reviewer="auto_review"']
     settings = (REPO / "adapters" / "claude" / "master.json").read_text()
-    return ["--model", model, "--settings", json.dumps(json.loads(settings))]
+    return ["--model", model, "--permission-mode", "auto", "--settings", json.dumps(json.loads(settings))]
+
+
+def trust_master(tool, project):
+    if tool == "claude" and project:
+        trust_claude(project)
 
 
 def cmd_master(argv):
@@ -459,7 +541,8 @@ def cmd_master(argv):
         print(f"{name} is already running ({running['agent_status']}, pane {running['pane_id']})")
         return
     tool = option(argv, "--tool", env["default_tool"])
-    args = master_args(env, tool, option(argv, "--tier", "standard"))
+    args = master_args(env, tool, option(argv, "--tier", "standard"), project)
+    trust_master(tool, project)
     pane = fleet.open_pane(project)
     try:
         start_agent(name, tool, pane, args)

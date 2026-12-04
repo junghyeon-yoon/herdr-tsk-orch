@@ -11,15 +11,21 @@
       "Bash(git status:*)",
       "Bash(git diff:*)",
       "Bash(git log:*)",
+      "Bash(git show:*)",
       "Bash(git add:*)",
       "Bash(git commit:*)"
     ],
     "deny": [
       "Bash(git push:*)",
+      "Bash(git merge:*)",
+      "Bash(gh pr create:*)",
+      "Bash(gh pr merge:*)",
       "Bash(tsk dispatch:*)",
       "Bash(tsk clean:*)",
       "Bash(tsk trash:*)",
-      "Bash(tsk status:*)"
+      "Bash(tsk status:*)",
+      "Bash(orch dispatch:*)",
+      "Bash(orch notify:*)"
     ]
   }
 }

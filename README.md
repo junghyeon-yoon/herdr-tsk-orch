@@ -112,7 +112,7 @@ master는 결정, 승인 대화상자, review 인계, 막힘처럼 사용자가 
   프로젝트는 전체 경로를 쓴다.
 - chief가 없거나 대화상자에 있으면(herdr가 `agent_blocked`로 입력 전에 거부) `not sent: …`만 출력하고
   종료 코드는 0이다. 다시 보내거나 쌓아 두지 않으므로, 놓친 것은 `orch status`로 확인한다.
-- Claude master는 `Bash(orch notify:*)`가 미리 허용돼 묻지 않고 보낸다.
+- Claude master는 `Bash(orch notify:*)`가 미리 허용돼 묻지 않고 보낸다. worker는 `orch notify`가 거부된다.
 - 알림은 승인이나 지시가 아니다. `[from chief]`, `[from master …]` 표시는 약속일 뿐 인증이 아니다.
 
 ## 같은 파일 동시 수정 방지
@@ -151,11 +151,45 @@ orch handback T12 blocked --on coordinator --why "…" --needs "…" --option "�
   값은 `--flag=value`로 넘겨 `-`로 시작하는 값도 그대로 전달한다. 그 밖의 상태와 flag
   (`--state-dir`, `--clean`, `--merge`, `--again`, `--force` 등)는 거부하고 `tsk`를 부르지 않는다.
 - worker 권한: allow `Bash(orch handback:*)`, deny `Bash(tsk status:*)`. 문장에 어떤 단어가 있어도 되고,
-  직접 `tsk status`는 `open`, `ready`, `start`를 포함해 모두 거부된다. reviewer와 master 설정은 그대로다.
+  직접 `tsk status`는 `open`, `ready`, `start`를 포함해 모두 거부된다.
 - 한계: 절대 경로나 `env`로 부른 `tsk status`는 deny에 걸리지만 `sh -c '…'`처럼 감싼 호출은 벗어난다.
-  지금은 확인 대화상자가 뜨지만, 묻지 않는 모드에서는 그대로 실행될 수 있다.
+  worker는 `auto`로 실행되므로 이런 호출은 묻지 않고 실행될 수 있다([권한 모드와 폴더 신뢰](#권한-모드와-폴더-신뢰)).
 - 적용: worker 지시문은 프로젝트마다 `orch init`을 다시 실행해야 반영되고, 권한은 설치된 `orch`(plugin)를
   갱신해야 반영된다. 한쪽만 반영되면 worker가 전달하지 못하고 막히므로 둘을 함께 적용한다.
+
+## 권한 모드와 폴더 신뢰
+
+| session | Claude Code | Codex |
+|---|---|---|
+| worker | `auto`. deny: `git push`, `git merge`, `gh pr create`, `gh pr merge`, `tsk status`, `tsk dispatch`, `tsk clean`, `tsk trash`, `orch dispatch`, `orch notify` | `:workspace` sandbox, `-a on-request`, `approvals_reviewer="auto_review"` |
+| reviewer | `dontAsk` (읽기 전용 유지) | `:read-only`, `-a never` |
+| master, chief | `auto`. ask: `git push`, `git merge`, `gh pr merge`, `tsk status * done*` | `approvals_reviewer="auto_review"` |
+
+- `auto`에서는 어느 규칙에도 없는 명령을 대화상자 대신 Claude Code의 classifier가 판단한다.
+  deny와 ask, 좁은 allow는 그대로 적용된다.
+- allow에는 읽기 명령, worker의 커밋과 `orch handback`, 프로젝트 검사 명령이 있다. 검사 명령은 적힌 그대로와
+  `&&`, `||`, `;`로 나눈 각 부분을 함께 허용한다(Claude Code는 복합 명령을 부분별로 맞춘다).
+- 폴더 신뢰: `orch init`과 Claude session 시작(`orch agent`, `orch master`, `orch chief`) 때
+  `~/.claude.json`의 `projects.<repo root>.hasTrustDialogAccepted`를 `true`로 둔다. worktree와 하위
+  디렉토리는 main checkout의 root 신뢰를 쓰므로 root 하나만 쓴다. 다른 값은 바꾸지 않는다.
+- 대상은 `orch init`한 프로젝트뿐이다. chief는 그 폴더가 init한 프로젝트일 때만 신뢰한다. 그 밖의 폴더는
+  대화상자가 그대로 뜬다. `~/.claude.json`이 없으면(Claude Code를 처음 쓰는 기기) 만들지 않는다.
+- Codex는 파일을 쓰지 않고 시작할 때 `-c projects={"<root>"={trust_level="trusted"}, …}`로 그 session에만
+  신뢰를 넘긴다(worker는 worktree 경로도 함께). 이 session의 사용자 `projects` 표를 대신한다.
+
+한계 (사용자가 받아들인 것):
+
+- merge, push, `done`을 사용자 확인 후로 **보장하지 못한다.** 규칙은 문자열 형태만 본다.
+  `git push`, `env git push`, 절대 경로는 걸리지만 `git -C . push`, `sh -c 'git push'`, alias, 스크립트,
+  검사 명령 같은 허용된 인터프리터를 통한 실행은 벗어나고, `auto`에서는 묻지 않고 실행될 수 있다.
+- worker는 deny, master와 chief는 ask다. master는 사용자 확인 뒤 직접 merge와 `done`을 해야 하기 때문이다.
+- ask는 사람이 답했다고 보장하지 않는다. 다른 session이 `herdr pane send-keys`로 대화상자에 답할 수 있다.
+  스킬은 이를 금지하지만 설정으로 막지는 않는다.
+- `tsk status * done*` ask는 문장에 `done`이 든 다른 상태 변경에서도 묻는다(묻기만 하므로 받아들인다).
+- Codex에는 명령 단위 차단 목록이 없어 지시문에만 의존한다. `auto_review`가 sandbox 밖 요청(네트워크가
+  필요한 push 포함)을 허용할 수 있다.
+- `~/.claude.json`은 실행 중인 Claude Code도 쓴다. orch는 값이 없을 때만 옆 파일에 써서 바꿔 넣지만, 같은
+  순간에 Claude Code가 쓴 변경은 덮일 수 있다.
 
 ## 교훈 반영
 
@@ -171,7 +205,7 @@ orch handback T12 blocked --on coordinator --why "…" --needs "…" --option "�
 - **권한 목록은 격리 장치가 아니다.** Claude worker는 파일을 고치고 검사 명령으로 실행할 수 있어
   임의 코드 실행이 가능하다. 신뢰하는 저장소에서만 쓴다.
 - Codex에는 명령 단위 차단 목록이 없다. 자세한 것은 `adapters/codex/README.md`.
-- 병합, push, `done`, 삭제는 사용자가 한다.
+- 병합, push, `done`, 삭제는 사용자가 한다. 설정은 일반적인 형태만 막는다(위 한계).
 - 이 저장소는 공개용이다. 회사 코드, 이름, 내부 경로, 토큰을 넣지 않는다. 회사 전용 내용은 내부 fork에 둔다.
 - 회사에서 쓰기 전에 에이전트 자동 실행과 외부 저장소 사용이 정책에 맞는지 확인한다.
 
